@@ -127,13 +127,14 @@ remain necessary for physical labels.
 The tracking world is annular: its central region is not covered by a tracking
 volume. The fitter therefore transports the perigee seed and covariance through
 the field to the innermost candidate cylinder **without geometry navigation**,
-then starts the normal ACTS navigator there. Arrival-time sorting in the input
+then starts ACTS `TryAllNavigator` there in the default inward mode. Arrival-time sorting in the input
 is not used as a flight-order model for the cylinder traversal.
 
 All measurements on a cylinder are retained as candidates, including multiple
-hits at the same pad with different drift times. One representative source link
-per surface starts the ordinary KF. At the first visit, the calibrator chooses
-one candidate using:
+hits at the same pad with different drift times. The default single-candidate
+ACTS CKF chooses one unused hit at each physical crossing, including a return
+to an already visited cylinder. The retained legacy fitter (`allow_inward=false`)
+uses one representative source link per cylinder. Candidate selection uses:
 
 ```text
 residual = measured(u,z) − predicted(u,z)
@@ -142,9 +143,12 @@ chi2 = transpose(residual) × inverse(S) × residual
 ```
 
 The u residual is wrapped around the cylinder circumference. The minimum-chi²
-valid candidate is selected and its identity cached for subsequent backward
-processing; the selected source link preserves the original measurement relation.
-This is greedy selection, not CKF branching. Unselected candidates are not
+valid candidate is selected and its identity stored in that crossing’s state;
+the selected source link preserves the original measurement relation. This uses
+one CKF branch per seed; accepted hits cannot be reused within that branch.
+After more than two consecutive holes/outliers, the default extension stops.
+Accepted crossings reset that budget. Loop protection, a 2 m path limit,
+1000 steps and the annular world bound the search. Unselected candidates are not
 classified as rejected outliers. Only the two spatial coordinates are fitted;
 drift time is not a third independent measurement of z.
 
@@ -153,16 +157,20 @@ measurement reference strategy. An innovation outlier finder rejects the chosen
 candidate before its update when `chi2_cut > 0` and χ² exceeds that limit;
 the default limit is 25, and zero disables finite-χ² rejection. Outlier χ² and original
 measurement links are retained. Extra reverse filtering is not enabled
-by the current zero momentum threshold. Energy loss and multiple scattering
-are disabled, and navigation resolves sensitive surfaces without material/passive
-surfaces. A successful return is not a statistical track-quality selection.
+by the current zero momentum threshold. Surface energy loss and multiple scattering
+are disabled, but the Sympy stepper still applies the existing gas-volume energy
+loss. In inward mode, `inward_volume_material=false` provides a vacuum QA control.
+Navigation resolves sensitive surfaces without material/passive surfaces. A successful return is not a statistical track-quality selection.
 
 ## 5. Smooth, extrapolate and export
 
 If ACTS returns filtered measurements without a fitted reference after a final
 layer outlier, explicitly smooth the existing chain and bind the first accepted
-state. This recovery requires all requested cylinders to have been visited;
-incomplete navigation remains a failure. No seed parameters replace fitted states.
+state. The inward finder also uses this smoothing path. An individual track
+need not visit cylinders populated only by another track; propagation errors
+still fail the fit. No seed parameters replace fitted states. See the
+[standalone inward QA notebook](../notebooks/inward_tracking_qa.ipynb) for repeated
+crossings, ordinary-event controls and the remaining low-momentum limitations.
 
 After smoothing, the fitted cylinder reference and its covariance are retained.
 The output code separately propagates this fitted state backward through the

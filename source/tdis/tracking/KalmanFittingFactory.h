@@ -67,6 +67,13 @@ namespace tdis::tracking {
             "Log per-layer innovations and KF states: event ID, -2 for all events, -1 disables"};
         Parameter<double> m_cfg_chi2Cut{this, "chi2_cut", 25.,
             "Maximum 2D pre-update innovation chi2; 0 disables the cut"};
+        Parameter<bool> m_cfg_allowInward{this, "allow_inward", true,
+            "Follow repeated cylinder crossings with a single-candidate ACTS finder"};
+        Parameter<bool> m_cfg_volumeMaterial{this, "inward_volume_material", true,
+            "Use existing gas volume energy loss in inward mode; false is a vacuum QA control"};
+        Parameter<unsigned> m_cfg_maxMisses{this, "max_consecutive_misses", 2,
+            "Stop extension after more than this many consecutive holes/outliers"};
+
         Parameter<std::string> m_acts_level{this, "acts_level", "INFO", "ACTS log level (VERBOSE|DEBUG|INFO|WARNING|ERROR|FATAL)"};
 
 

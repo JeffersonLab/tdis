@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Acts/EventData/VectorMultiTrajectory.hpp>
+#include <Acts/TrackFinding/CombinatorialKalmanFilterExtensions.hpp>
 #include <Acts/Surfaces/CylinderBounds.hpp>
 #include <Acts/Utilities/CalibrationContext.hpp>
 #include <ActsExamples/EventData/IndexSourceLink.hpp>
@@ -8,12 +9,14 @@
 
 #include <Eigen/Cholesky>
 #include <array>
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <map>
 #include <numbers>
 #include <stdexcept>
 #include <vector>
+#include <set>
 
 namespace tdis::tracking {
 
@@ -41,13 +44,14 @@ private:
     double m_chi2Cut;
 };
 
-// One greedy choice per cylinder: compare all candidate positions to the
+// One greedy choice per crossing (per cylinder in legacy mode): compare candidate positions to the
 // predicted state using chi2 = residual^T (H P H^T + V)^-1 residual.
 // Keep the chosen source link for backward filtering and EDM provenance.
 class LayerCandidateCalibrator {
 public:
-    explicit LayerCandidateCalibrator(const ActsExamples::MeasurementContainer& measurements)
-        : m_measurements(measurements) {
+    explicit LayerCandidateCalibrator(const ActsExamples::MeasurementContainer& measurements,
+                                      double chi2Cut = 25., unsigned maxMisses = 2)
+        : m_measurements(measurements), m_chi2Cut(chi2Cut), m_maxMisses(maxMisses) {
         for (ActsExamples::Index i = 0; i < measurements.size(); ++i) {
             m_candidates[measurements.getMeasurement(i).geometryId()].push_back(i);
         }
@@ -67,6 +71,7 @@ public:
             double bestChi2 = std::numeric_limits<double>::infinity();
             ActsExamples::Index bestIndex = candidates.front();
             for (const auto index : candidates) {
+                if (m_used.contains(index)) continue;
                 const auto measurement = m_measurements.getMeasurement<2>(index);
                 Acts::Vector2 residual = measurement.parameters() - predicted;
                 residual[0] = std::remainder(residual[0], circumference);
@@ -109,6 +114,52 @@ public:
             ActsExamples::IndexSourceLink{geometryId, selected->second}});
     }
 
+    // The CKF calls this for each physical crossing, including a returning leg.
+    // Only the selected state is allocated; raw alternatives never branch here.
+    Acts::Result<Acts::CkfTypes::BranchVector<Acts::TrackIndexType>> createTrackStates(
+        const Acts::GeometryContext& gctx, const Acts::CalibrationContext& cctx,
+        const Acts::Surface& surface, const Acts::CkfTypes::BoundState& boundState,
+        Acts::TrackIndexType previous,
+        std::vector<Acts::VectorMultiTrajectory::TrackStateProxy>&,
+        Acts::VectorMultiTrajectory& trajectory, const Acts::Logger&) const {
+        Acts::CkfTypes::BranchVector<Acts::TrackIndexType> result;
+        const auto found = m_candidates.find(surface.geometryId());
+        if (found == m_candidates.end() || std::all_of(found->second.begin(), found->second.end(),
+                [&](auto index) { return m_used.contains(index); })) return result;
+        const auto& [bound, jacobian, path] = boundState;
+        auto state = trajectory.makeTrackState(Acts::TrackStatePropMask::All, previous);
+        state.setReferenceSurface(surface.getSharedPtr());
+        state.predicted() = bound.parameters();
+        state.predictedCovariance() = *bound.covariance();
+        state.jacobian() = jacobian;
+        state.pathLength() = path;
+        m_selected.erase(surface.geometryId()); // A new crossing is not a smoothing revisit.
+        calibrate(gctx, cctx, Acts::SourceLink{
+            ActsExamples::IndexSourceLink{surface.geometryId(), found->second.front()}}, state);
+        state.typeFlags().set(Acts::TrackStateFlag::ParameterFlag);
+        state.typeFlags().set(Acts::TrackStateFlag::MeasurementFlag);
+        if (InnovationOutlierFinder(m_chi2Cut)(Acts::VectorMultiTrajectory::ConstTrackStateProxy{state})) {
+            state.typeFlags().set(Acts::TrackStateFlag::OutlierFlag);
+        } else {
+            m_used.insert(state.getUncalibratedSourceLink()
+                .get<ActsExamples::IndexSourceLink>().index());
+        }
+        result.push_back(state.index());
+        return result;
+    }
+
+    template <typename TrackProxy>
+    Acts::CombinatorialKalmanFilterBranchStopperResult stopBranch(
+        const TrackProxy& track, const Acts::VectorMultiTrajectory::TrackStateProxy& state) const {
+        const auto flags = state.typeFlags();
+        const bool accepted = flags.test(Acts::TrackStateFlag::MeasurementFlag) &&
+                              !flags.test(Acts::TrackStateFlag::OutlierFlag);
+        m_consecutiveMisses = accepted ? 0 : m_consecutiveMisses + 1;
+        using Stop = Acts::CombinatorialKalmanFilterBranchStopperResult;
+        if (m_consecutiveMisses <= m_maxMisses) return Stop::Continue;
+        return track.nMeasurements() > 0 ? Stop::StopAndKeep : Stop::StopAndDrop;
+    }
+
     const auto& selectedCandidates() const { return m_selected; }
     std::size_t candidateCount(Acts::GeometryIdentifier geometryId) const {
         return m_candidates.at(geometryId).size();
@@ -118,6 +169,11 @@ private:
     const ActsExamples::MeasurementContainer& m_measurements;
     std::map<Acts::GeometryIdentifier, std::vector<ActsExamples::Index>> m_candidates;
     mutable std::map<Acts::GeometryIdentifier, ActsExamples::Index> m_selected;
+    double m_chi2Cut;
+    unsigned m_maxMisses;
+    // Private to one seed and one non-branching forward search, never shared across tracks.
+    mutable std::set<ActsExamples::Index> m_used;
+    mutable unsigned m_consecutiveMisses = 0;
 };
 
 } // namespace tdis::tracking

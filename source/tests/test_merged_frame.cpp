@@ -117,6 +117,23 @@ struct CheckFrame : JEventProcessor {
                     "short track was forced to visit unreachable outer background");
             require(tracks[0].measurements_size() == tracks[1].measurements_size(),
                     "short truth-free seed has a different pool");
+        } else if (frame->id == 14) {
+            require(tracks.size() == 2, "Curling track or its truth-free copy was lost");
+            for (auto track : tracks) {
+                std::set<int> hitIds, outwardRings, inwardRings;
+                for (auto measurement : track.getMeasurements()) {
+                    const auto hit = measurement.getHits()[0];
+                    require(hitIds.insert(hit.id().index).second, "Curling fit reused a measurement");
+                    (hit.getPosition().x > 0 ? outwardRings : inwardRings)
+                        .insert(hit.getRawHit().getRing());
+                }
+                require(outwardRings.size() >= 7 && inwardRings.size() >= 7,
+                        "Finder did not follow both radial legs");
+                require(track.getType() == 0, "Curling fit failed perigee transport");
+                const auto p = track.getMomentum();
+                require(std::abs(std::hypot(p.x, p.y) / 0.07 - 1.) < 0.15,
+                        "Synthetic curling momentum is biased");
+            }
         } else {
             require(raw.size() == 2 && truth.size() == 1 && seeds.empty(), "seedless partial frame lost hits");
         }
@@ -185,6 +202,23 @@ int main(int argc, char** argv) {
         file << "Hit " << ring << " 1 2212 100 1 nan nan nan " << ring << ' ' << pad << " 4 0.049935\n";
     }
     file << "Hit 5 NA NA 100 1 nan nan nan 20 90 4 0.049935\nEndFrame\n";
+    // Exact field-only circle, digitized to pads; returning hits precede outward
+    // hits in the file so neither input order nor truth hints can guide the finder.
+    file << "Frame 14 1 20\nTruthTrack 1 6 106 source_record 20 0 0\n0.07 90 0 0\n";
+    int curlHit = 0;
+    for (int leg : {1, 0}) {
+        for (int ring = 0; ring < 10; ++ring) {
+            const double radius = getRingCenterRadius(ring);
+            const double R = 1000. * 0.07 / (0.299792458 * 4.7);
+            const double alpha = 2. * std::asin(radius / (2. * R));
+            const double phase = leg ? 2. * M_PI - alpha : alpha;
+            const double phi = std::atan2(R * (1. - std::cos(phase)), R * std::sin(phase));
+            const int pad = std::lround(phi * 122. / (2. * M_PI) - (ring % 2 ? 0.5 : 0.));
+            file << "Hit " << curlHit++ << " 1 2212 100 1 nan nan nan "
+                 << ring << ' ' << pad << " 4 0.049935\n";
+        }
+    }
+    file << "EndFrame\n";
     file.close();
     std::ofstream sidecar(dir / "frames.map.csv");
     sidecar << "kind,wire_id\nframe,10\n"; sidecar.close();
@@ -198,6 +232,8 @@ int main(int argc, char** argv) {
     parameters->SetParameter("TruthTracksSeedsHitsFactory:acts:track_init:random_seed", 42);
     parameters->SetParameter("TruthTracksSeedsHitsFactory:acts:track_init:momentum_smear", 0.0);
     parameters->SetParameter("TruthTracksSeedsHitsFactory:acts:seed:cov:qoverp", 0.001);
+    // The analytic circle fixture is in vacuum, independent of the approximate gas model.
+    parameters->SetParameter("KalmanFittingFactory:inward_volume_material", false);
     parameters->SetParameter("KalmanFittingFactory:chi2_cut", 25.0);
     parameters->SetParameter("KalmanFittingFactory:diagnostic_event", -2);
     JApplication app(parameters);
@@ -225,7 +261,7 @@ int main(int argc, char** argv) {
            "Event 101\n1 90 0 0\n100 1 nan nan nan 1 0 4 0.049935 11\n";
     old.close(); app.Add(legacy.string());
     app.Initialize(); app.Run();
-    require(checks->frames == 10, "frame boundaries lost");
+    require(checks->frames == 12, "frame boundaries lost");
     std::ifstream seeds(dir / "reco.seeds.csv");
     std::string csv((std::istreambuf_iterator<char>(seeds)), {});
     require(csv.find("nan") != std::string::npos, "truth-free CSV seed was not written");

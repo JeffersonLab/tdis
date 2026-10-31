@@ -1,6 +1,6 @@
 # mTPC geometry and fitted-perigee workflow
 
-Inspected 2026-10-23 by ChatGPT6, including the current uncommitted fitter changes. The current TDIS Docker/ACTS 42.1.1 environment remains the chosen baseline. This note explains the implementation; it does not change geometry or reconstruction. Line references below refer to this inspected worktree.
+Inspected 2026-10-23 by ChatGPT6, including the current uncommitted fitter changes. The current TDIS Docker/ACTS 42.1.1 environment remains the chosen baseline. This note explains the implementation; it does not change geometry or reconstruction. Line references below refer to that inspected worktree. The 2026-10-31 update below records the implemented inward-crossing mode and a correction to the material interpretation.
 
 The current geometry is a hollow tracking world: 50 ≤ r ≤ 150 mm and |z| ≤ 275 mm. The beam-axis region r < 50 mm is outside that world. TDIS handles this by using field-only propagation on both sides of the geometry-guided fit.
 
@@ -8,7 +8,7 @@ The current geometry is a hollow tracking world: 50 ≤ r ≤ 150 mm and |z| ≤
 flowchart TD
     G["Code-built annular tracking world<br/>21 cylinder surfaces"] --> K
     S["Truth-assisted seed at beamline perigee"] --> A["Field-only forward transport<br/>target: innermost candidate cylinder"]
-    A --> K["ACTS Navigator + Kalman filter<br/>measurement updates and smoothing"]
+    A --> K["ACTS TryAllNavigator + single-candidate CKF<br/>measurement updates and smoothing"]
     K --> C["Fitted state and covariance<br/>reference: start cylinder"]
     C --> P["Field-only backward transport<br/>target: origin z-axis perigee"]
     P --> O["Success: output perigee<br/>also retain cylinder state"]
@@ -158,7 +158,7 @@ The constant field is B = (0,0,Bz), with Bz = −4.7 T by default. It is supplie
 
 ## 4. Fit and smooth inside the annulus
 
-The active fitter uses:
+The retained legacy mode (`allow_inward=false`) uses the following types and call. The default inward mode instead uses `TryAllNavigator` and `finder.findTracks(...)`, described in section 7:
 
 ```cpp
 using Propagator = Acts::Propagator<Acts::SympyStepper, Acts::Navigator>;
@@ -191,13 +191,15 @@ candidate:   χ² = rᵀ S⁻¹ r
 update:      K = P− Hᵀ S⁻¹,    b+ = b− + K r
 ```
 
-H selects the two local-position components. The azimuthal residual is wrapped around the cylinder circumference. The calibrator chooses one candidate per cylinder. The current uncommitted source also connects an innovation outlier finder; its configurable chi2_cut defaults to zero, which disables rejection. This differs from older documentation describing no configured outlier finder.
+H selects the two local-position components. The azimuthal residual is wrapped around the cylinder circumference. The calibrator chooses one candidate per crossing in the new mode, or per cylinder in legacy mode. The configurable `chi2_cut` defaults to 25; zero disables finite-χ² rejection.
 
 GainMatrixUpdater and GainMatrixSmoother are connected at lines 327–343. Smoothing lets later accepted measurements inform earlier states; the reference state therefore contains more information than the first forward-filter update alone.
 
-The reference target is explicitly startSurf (line 350), while referenceSurfaceStrategy is first (line 359). In ACTS 42.1.1, “first” selects the first accepted measurement's smoothed state as the starting state for transport to the requested reference surface. It does not replace the requested target. Thus, if a new outlier cut rejects the start-cylinder measurement, the first accepted state can lie elsewhere while the requested output reference remains startSurf. See [the version-matched KalmanFitter implementation](https://github.com/acts-project/acts/blob/v42.1.1/Core/include/Acts/TrackFitting/KalmanFitter.hpp), finalize().
+In legacy mode, the reference target is explicitly startSurf (line 350), while referenceSurfaceStrategy is first (line 359). In ACTS 42.1.1, “first” selects the first accepted measurement's smoothed state as the starting state for transport to the requested reference surface. It does not replace the requested target. Thus, if a new outlier cut rejects the start-cylinder measurement, the first accepted state can lie elsewhere while the requested output reference remains startSurf. See [the version-matched KalmanFitter implementation](https://github.com/acts-project/acts/blob/v42.1.1/Core/include/Acts/TrackFitting/KalmanFitter.hpp), finalize().
 
-Multiple scattering and energy loss are false at lines 331–332 and assigned to the options at lines 360–361. The current propagation model therefore has no material process-noise contribution Q or energy-loss correction; adding a volume alone will not enable these.
+In inward mode, the existing smoother runs after finding; the earliest accepted smoothed state supplies the fitted cylinder reference for perigee transport.
+
+The fitter's **surface** multiple-scattering and energy-loss switches are false. **Correction, 2026-10-31:** this does not disable `SympyStepper::Options::doDense`, which defaults to true and applies gas-volume energy loss during geometry-guided stepping. The annulus fit is therefore not wholly field-only. The new inward mode preserves that behavior and exposes `inward_volume_material=false` for vacuum QA. Seed and perigee transport use `VoidNavigator`, encounter no volume material, and remain field-only. Material process noise and realistic gas/particle modeling still require dedicated validation.
 
 ## 5. Fitted cylinder → fitted perigee
 
@@ -322,19 +324,27 @@ A useful first acceptance check would keep field and material settings unchanged
 
 Existing [test_fitted_output.cpp](../source/tests/test_fitted_output.cpp), lines 59–96, already checks field-only outward/inward transport, closest approach, covariance round trips, Jacobians, time and failure handling. It does not test central-volume navigation. This walkthrough inspected the tests; it did not execute them.
 
+## 7. Implemented inward crossings — 2026-10-31
+
+The default fit now uses ACTS 42.1.1 `TryAllNavigator` with the single-candidate CKF driver. In the tested cylinder geometry, the original navigator retained outward targets and missed return crossings. The new navigator rechecks intersections as the direction changes. No cylinder, layer or central-volume geometry was changed.
+
+`LayerCandidateCalibrator` chooses one minimum-innovation-χ² **unused measurement per crossing**, retains each association in its track state, and does not branch. Accepted hits cannot be reused by the same seed. After three consecutive holes/rejected candidates (default allowance two), extension stops and retains the fitted prefix. ACTS update/smoothing and the existing field-only fitted-perigee conversion are reused. Loop protection remains enabled with one nominal revolution, a 2 m path limit and 1000 steps. `allow_inward=false` restores the legacy fitter.
+
+The [executed standalone QA notebook](../notebooks/inward_tracking_qa.ipynb) reports synthetic vacuum circles, ten unmerged raw turns, material/truth-coordinate controls and 50 ordinary records. Returning hits are accepted in 7/10 pad-centre cases versus 0/10 previously; all ten reach perigee. This enables the first in-annulus return, not central-hole re-entry or unrestricted looping. See [implementation and remaining failures](multi-track-tpc-reconstruction-plan.md#implemented-workplan-2c-2026-10-31).
+
 ## future plan (to do)
 
-Keep the current TDIS Docker/ACTS 42.1.1 environment and field-only transport as the reference. The following work is planned, not implemented; actual impacts require the material budget, field map and accepted particle kinematics.
+Keep the current TDIS Docker/ACTS 42.1.1 environment, field-only seed/perigee bridges and explicit material/vacuum controls as references. Inward crossings are implemented above; the following material/central-volume work remains planned; actual impacts require the material budget, field map and accepted particle kinematics.
 
 | Priority | To do | Expected impact and acceptance check |
 | --- | --- | --- |
 | 1 | Obtain the simulation/engineering material inventory and signed field map; confirm particle species, production region and effects already present in simulated hits. | Establish whether omitted effects are significant. Estimate energy loss and radiation-length budget versus momentum, angle and vertex before choosing model complexity. |
 | 2 | Add a containing world and central region while preserving the mTPC measurement surfaces; initially leave material effects disabled. | Enable near-axis navigation. Verify crossings at r = 50 mm in both directions and agreement with existing field-only parameters/covariances. Do not extend the placeholder argon fill blindly to the axis. |
-| 3 | Add mean energy loss consistently to fitting, seed transport and inward extrapolation. | Avoid underestimating production momentum when material was crossed, especially for slow protons. Validate a known material slab and compare simulation/reconstruction at the same reference; backward transport must estimate upstream energy. |
+| 3 | Validate gas energy loss and apply consistent mean-loss transport in fitting, seed transport and inward extrapolation. | Avoid underestimating production momentum when material was crossed, especially for slow protons. Validate a known material slab and compare simulation/reconstruction at the same reference; backward transport must estimate upstream energy. |
 | 4 | Add multiple-scattering and energy-loss-fluctuation uncertainties. | Improve direction, impact-parameter and momentum error coverage. Validate pulls and tails versus momentum/material; random scattering cannot be undone event by event. Avoid double counting material or arbitrarily subtracting covariance. |
 | 5 | Check field scale/nonuniformity, beam-axis alignment and the proton/charge convention; introduce a mapped field if justified. | Control momentum-scale and perigee biases. Keep perigee distinct from the production vertex, and assess field/material/alignment systematics separately from statistical covariance. |
 | 6 | Validate the combined chain on representative held-out simulation. | Report bias, tails, failures and uncertainty coverage within the review scope. Add curling-track/branch tests and calibrated particle t0 when required; arrival time is not particle production time. |
 
-**Implementation gate:** adding a volume or enabling KF flags alone is insufficient. The [seed/fitter](../source/tdis/tracking/KalmanFittingFactory.cpp) and [perigee helper](../source/tdis/tracking/FittedTrackOutput.h) use separate transport paths. In the inspected [ACTS 42.1.1 MaterialInteractor](https://github.com/acts-project/acts/blob/v42.1.1/Core/include/Acts/Propagator/MaterialInteractor.hpp), surface material updates the state while volume material is recorded. Verify that the chosen material representation actually changes parameters and covariance, one contribution at a time.
+**Implementation gate:** adding a volume or enabling KF flags alone is insufficient. The [seed/fitter](../source/tdis/tracking/KalmanFittingFactory.cpp) and [perigee helper](../source/tdis/tracking/FittedTrackOutput.h) use separate transport paths. In the inspected [ACTS 42.1.1 MaterialInteractor](https://github.com/acts-project/acts/blob/v42.1.1/Core/include/Acts/Propagator/MaterialInteractor.hpp), surface material updates the state while volume material is recorded. The Sympy stepper separately consumes volume material, as the inward-track tests confirmed. Verify each actor/stepper contribution to parameters and covariance separately; surface flags alone are insufficient.
 
 Truth-assisted seeding, radial projection and charge-sharing/association errors remain separate tasks. Central-volume work does not resolve them. Retain exact round-trip checks for no-material transport; use mean behavior and statistical coverage for stochastic material tests.

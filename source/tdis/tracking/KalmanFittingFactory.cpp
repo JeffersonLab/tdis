@@ -1,6 +1,8 @@
 #include "KalmanFittingFactory.h"
 
 #include <Acts/Definitions/Units.hpp>
+#include <Acts/TrackFinding/CombinatorialKalmanFilter.hpp>
+#include <Acts/Propagator/TryAllNavigator.hpp>
 #include <Acts/Utilities/Helpers.hpp>
 #include <ActsExamples/EventData/IndexSourceLink.hpp>
 #include <ActsExamples/EventData/MeasurementCalibration.hpp>
@@ -26,6 +28,18 @@
 #include "podio_model/TrajectoryCollection.h"
 
 namespace tdis::tracking {
+
+    // ACTS 42's plain CKF options omit SympyStepper::Options::doDense.
+    // Set it when creating the state; all transport remains in the ACTS stepper.
+    struct FindingStepper : Acts::SympyStepper {
+        bool volumeMaterial;
+        FindingStepper(std::shared_ptr<const Acts::MagneticFieldProvider> field, bool material)
+            : Acts::SympyStepper(std::move(field)), volumeMaterial(material) {}
+        State makeState(Options options) const {
+            options.doDense = volumeMaterial;
+            return Acts::SympyStepper::makeState(options);
+        }
+    };
 
     struct SimpleReverseFilteringLogic {
         double momentumThreshold = 0;
@@ -67,6 +81,9 @@ void KalmanFittingFactory::Configure() {
     m_log = m_log_svc->logger("KalmanFittingFactory");
     m_log->info("Using Bz = {} T", m_cfg_bz());
     m_log->info("Pre-update innovation chi2 cut = {} (0 disables)", m_cfg_chi2Cut());
+
+    m_log->info("Inward crossings = {}; volume material = {}; maximum consecutive misses = {}",
+                m_cfg_allowInward(), m_cfg_volumeMaterial(), m_cfg_maxMisses());
 
     // Acts logging
     auto actsLvlStr = m_acts_level();
@@ -293,7 +310,7 @@ void KalmanFittingFactory::processTrack(tdis::TrackSeed trackSeed, const FrameMe
         podioInitParams.getPhi(),
         podioPerigee.z);
 
-    LayerCandidateCalibrator calibrator(*actsMeasurements);
+    LayerCandidateCalibrator calibrator(*actsMeasurements, m_cfg_chi2Cut(), m_cfg_maxMisses());
     InnovationOutlierFinder outlierFinder(m_cfg_chi2Cut());
 
     Acts::GainMatrixUpdater        kfUpdater;
@@ -347,7 +364,7 @@ void KalmanFittingFactory::processTrack(tdis::TrackSeed trackSeed, const FrameMe
     // (kept here for now; consider moving to Configure() to avoid per-track reconstruction)
     auto magneticField = std::make_shared<Acts::ConstantBField>(
         Acts::Vector3(0, 0, m_cfg_bz() * Acts::UnitConstants::T));
-    const Stepper stepper(std::move(magneticField));
+    const Stepper stepper(magneticField);
 
     Acts::Navigator::Config cfg;
     cfg.trackingGeometry  = geometry;
@@ -371,13 +388,41 @@ void KalmanFittingFactory::processTrack(tdis::TrackSeed trackSeed, const FrameMe
     Acts::VectorTrackContainer  vTrk;
     Acts::TrackContainer        tracks(vTrk, vTraj);
 
-    // Run Kalman fit
-    auto result = trackFitter.fit(
-        sourceLinks.begin(),
-        sourceLinks.end(),
-        *propagatedSeed.value().endParameters,
-        kfOptions,
-        tracks);
+    // The ordinary fitter keys measurements by cylinder; the finder visits crossings.
+    // Keep one candidate per crossing and use the same ACTS update/smoothing formalism.
+    auto result = [&]() -> Acts::Result<decltype(tracks)::TrackProxy> {
+        if (!m_cfg_allowInward()) {
+            return trackFitter.fit(sourceLinks.begin(), sourceLinks.end(),
+                *propagatedSeed.value().endParameters, kfOptions, tracks);
+        }
+        using Tracks = decltype(tracks);
+        Acts::CombinatorialKalmanFilterExtensions<Tracks> findingExtensions;
+        findingExtensions.updater.connect<
+            &Acts::GainMatrixUpdater::operator()<Acts::VectorMultiTrajectory>>(&kfUpdater);
+        findingExtensions.createTrackStates.connect<
+            &LayerCandidateCalibrator::createTrackStates>(&calibrator);
+        findingExtensions.branchStopper.connect<
+            &LayerCandidateCalibrator::stopBranch<Tracks::TrackProxy>>(&calibrator);
+        Acts::PropagatorPlainOptions options(geoContext, magContext);
+        options.loopFraction = 1.; // Allow the first return, retaining loop/step/path bounds.
+        options.pathLimit = 2. * Acts::UnitConstants::m;
+        Acts::CombinatorialKalmanFilterOptions<Tracks> findingOptions(
+            geoContext, magContext, calibContext, findingExtensions, options, false, false);
+        // Recheck all 21 cylinders as direction changes; cached outward targets miss the turn.
+        Acts::TryAllNavigator::Config findingCfg;
+        findingCfg.trackingGeometry = geometry;
+        findingCfg.resolveMaterial = false;
+        Acts::TryAllNavigator findingNavigator(findingCfg, m_acts_logger->cloneWithSuffix("Navigator"));
+        using FindingPropagator = Acts::Propagator<FindingStepper, Acts::TryAllNavigator>;
+        Acts::CombinatorialKalmanFilter<FindingPropagator, Tracks> finder(
+            FindingPropagator(FindingStepper(magneticField, m_cfg_volumeMaterial()),
+                              std::move(findingNavigator)),
+            m_acts_logger->cloneWithSuffix("Finder"));
+        auto found = finder.findTracks(*propagatedSeed.value().endParameters, findingOptions, tracks);
+        if (!found.ok()) return found.error();
+        if (found->empty()) return std::make_error_code(std::errc::no_message_available);
+        return found->front();
+    }();
 
     if (!result.ok()) {
         m_log->error("Fit failed for trackSeed {}: {}",
@@ -748,7 +793,8 @@ void KalmanFittingFactory::processTrack(tdis::TrackSeed trackSeed, const FrameMe
                 if (measIndex < frame.edm.size()) {
                     auto measurement = frame.edm[measIndex];
 
-                    if (typeFlags.test(Acts::TrackStateFlag::MeasurementFlag)) {
+                    if (typeFlags.test(Acts::TrackStateFlag::MeasurementFlag) &&
+                        !typeFlags.test(Acts::TrackStateFlag::OutlierFlag)) {
                         track.addToMeasurements(measurement);
                         trajectory.addToMeasurements_deprecated(measurement);
                     } else if (typeFlags.test(Acts::TrackStateFlag::OutlierFlag)) {

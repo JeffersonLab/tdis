@@ -94,11 +94,79 @@ void checkInnovationGate() {
     require(disabled(constState), "Indefinite innovation was accepted");
 }
 
+void checkRepeatedCrossing() {
+    Acts::GeometryContext gctx;
+    Acts::CalibrationContext cctx;
+    auto surface = Acts::Surface::makeShared<Acts::CylinderSurface>(
+        Acts::Transform3::Identity(), std::make_shared<Acts::CylinderBounds>(70., 275.));
+    const auto id = Acts::GeometryIdentifier{}.withVolume(1).withLayer(2).withSensitive(1);
+    surface->assignGeometryId(id);
+    ActsExamples::MeasurementContainer measurements;
+    for (double u : {10., 120.}) measurements.emplaceMeasurement<2>(id,
+        std::array{Acts::eBoundLoc0, Acts::eBoundLoc1}, Acts::Vector2{u, 0.},
+        Acts::SquareMatrix2::Identity());
+    tdis::tracking::LayerCandidateCalibrator calibrator(measurements);
+    Acts::VectorMultiTrajectory states;
+    std::vector<Acts::VectorMultiTrajectory::TrackStateProxy> scratch;
+    auto previous = Acts::MultiTrajectoryTraits::kInvalid;
+    std::set<std::size_t> selected;
+    for (int crossing = 0; crossing < 2; ++crossing) {
+        Acts::BoundVector parameters = Acts::BoundVector::Zero();
+        parameters[Acts::eBoundLoc0] = crossing ? 120. : 10.;
+        parameters[Acts::eBoundTheta] = M_PI / 2.;
+        parameters[Acts::eBoundQOverP] = 1.;
+        Acts::BoundTrackParameters bound(surface, parameters, Acts::BoundMatrix::Identity(),
+                                        Acts::ParticleHypothesis::pion());
+        auto result = calibrator.createTrackStates(gctx, cctx, *surface,
+            {bound, Acts::BoundMatrix::Identity(), 100. * crossing}, previous,
+            scratch, states, *Acts::getDefaultLogger("test", Acts::Logging::WARNING));
+        require(result.ok() && result->size() == 1, "Returning crossing lost");
+        auto state = states.getTrackState(result->front());
+        auto index = state.getUncalibratedSourceLink().get<ActsExamples::IndexSourceLink>().index();
+        require(index == static_cast<std::size_t>(crossing), "Wrong crossing association");
+        require(selected.insert(index).second, "Same hit reused on a returning crossing");
+        previous = state.index();
+        if (crossing == 1) {
+            auto exhausted = calibrator.createTrackStates(gctx, cctx, *surface,
+                {bound, Acts::BoundMatrix::Identity(), 200.}, previous,
+                scratch, states, *Acts::getDefaultLogger("test", Acts::Logging::WARNING));
+            require(exhausted.ok() && exhausted->empty(), "Consumed measurements reused");
+        }
+    }
+}
+
+void checkMissBudget() {
+    ActsExamples::MeasurementContainer measurements;
+    tdis::tracking::LayerCandidateCalibrator calibrator(measurements, 25., 2);
+    Acts::VectorMultiTrajectory states;
+    auto state = states.makeTrackState();
+    struct Track {
+        unsigned count = 1;
+        unsigned nMeasurements() const { return count; }
+    } track;
+    using Stop = Acts::CombinatorialKalmanFilterBranchStopperResult;
+    state.typeFlags().set(Acts::TrackStateFlag::HoleFlag);
+    require(calibrator.stopBranch(track, state) == Stop::Continue, "First hole stopped track");
+    require(calibrator.stopBranch(track, state) == Stop::Continue, "Second hole stopped track");
+    // An accepted crossing resets the consecutive budget, even on the inward leg.
+    state.typeFlags().reset(Acts::TrackStateFlag::HoleFlag);
+    state.typeFlags().set(Acts::TrackStateFlag::MeasurementFlag);
+    require(calibrator.stopBranch(track, state) == Stop::Continue, "Accepted state stopped track");
+    state.typeFlags().set(Acts::TrackStateFlag::OutlierFlag);
+    require(calibrator.stopBranch(track, state) == Stop::Continue, "Budget did not reset");
+    require(calibrator.stopBranch(track, state) == Stop::Continue, "Second outlier stopped track");
+    require(calibrator.stopBranch(track, state) == Stop::StopAndKeep, "Third miss did not stop extension");
+    track.count = 0;
+    require(calibrator.stopBranch(track, state) == Stop::StopAndDrop, "Empty branch was retained");
+}
+
 int main() {
     checkSelection(false, false, false);
     checkSelection(true, false, false);
     checkSelection(false, true, false);
     checkSelection(false, false, true);
     checkInnovationGate();
+    checkRepeatedCrossing();
+    checkMissBudget();
     std::cout << "PASS: repeated pad candidates, input-order reversal, covariance weighting, cylinder seam, retained association\n";
 }

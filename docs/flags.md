@@ -59,6 +59,9 @@ runner reports unused parameters as errors.
 - `KalmanFittingFactory:acts_level` - *INFO* - ACTS log level (VERBOSE|DEBUG|INFO|WARNING|ERROR|FATAL)
 - `KalmanFittingFactory:bz` - *-4.7* - Signed magnetic field along Z, in Tesla. The magnitude is 4.7 T; negative Bz matches EPC bending with positive-charge seeds. Override with `tdis -pKalmanFittingFactory:bz=VALUE input.txt`. The effective field is printed at startup.
 - `KalmanFittingFactory:chi2_cut` - *25* - Maximum pre-update 2D innovation χ². A selected cylinder candidate is rejected before the update if χ² exceeds 25 by default. Override with runner `--chi2-cut VALUE` or `tdis -pKalmanFittingFactory:chi2_cut=VALUE input.txt`; zero disables finite-χ² rejection. Invalid innovations are always rejected. This is a tested robustness setting, not a calibrated probability cut.
+- `KalmanFittingFactory:allow_inward` - *true* - Use ACTS's single-candidate CKF with `TryAllNavigator` to follow distinct outward/returning crossings of the same cylinder. `false` restores the legacy one-measurement-per-cylinder fitter.
+- `KalmanFittingFactory:max_consecutive_misses` - *2* - In inward mode, stop extension on the third consecutive hole/rejected candidate; accepted crossings reset the budget. Set 0 for no skipped crossing. This applies in path order, not sorted ring order; the saved trajectory may contain terminal rejected states.
+- `KalmanFittingFactory:inward_volume_material` - *true* - Preserve the existing Sympy stepper's gas-volume energy loss in inward mode. `false` is a vacuum QA control. Surface-material switches do not disable Sympy volume transport; seed/perigee bridges remain field-only. Ignored in legacy mode.
 - `KalmanFittingFactory:diagnostic_event` - *-1* - Event ID for layer innovation/covariance traces and versioned `KF_POINT` predicted/filtered/smoothed XYZ and parameter records; `-2` traces all events, `-1` disables traces.
 - `KalmanFitterGenerator:InputTags` - *TruthTrackSeeds* - Input collection names
 - `KalmanFitterGenerator:loglevel` - *info* - Component log level
@@ -67,7 +70,7 @@ runner reports unused parameters as errors.
 - `tracking:kf:log_level` - *info* - log_level for tracking:kf: trace, debug, info, warn, error, critical, off
 
 Repeated pad hits remain separate candidate measurements, including different
-input times. At each cylinder, the fitter chooses one candidate using the
+input times. At each cylinder crossing, the fitter chooses one unused candidate using the
 predicted local position and covariance:
 
 ```text
@@ -83,8 +86,14 @@ candidate if its innovation χ² exceeds the limit; the prediction then continue
 without that measurement update. Rejected choices retain their original
 measurement relation and pre-update χ² in the trajectory outlier outputs.
 The Rφ residual is periodic. The chosen measurement ID is retained in fitted
-track relations and reused during backward filtering. Unchosen candidates remain
+track relations. Smoothing retains each crossing’s association; the legacy mode
+reuses its per-cylinder association during backward filtering. Unchosen candidates remain
 in `Measurements2D`; they are not classified as fitted outliers.
+
+The inward finder keeps one branch per seed, prevents accepted-hit reuse within that
+branch, and limits propagation to one nominal revolution, 2 m and 1000 steps.
+Leaving the annular world ends navigation; central-volume re-entry is not enabled.
+See the executed [standalone inward QA notebook](../notebooks/inward_tracking_qa.ipynb).
 
 This is a 2D position fit: input time is retained but is not an independent
 selection coordinate. Different drift times can be distinguished through their
