@@ -322,3 +322,19 @@ A useful first acceptance check would keep field and material settings unchanged
 
 Existing [test_fitted_output.cpp](../source/tests/test_fitted_output.cpp), lines 59–96, already checks field-only outward/inward transport, closest approach, covariance round trips, Jacobians, time and failure handling. It does not test central-volume navigation. This walkthrough inspected the tests; it did not execute them.
 
+## future plan (to do)
+
+Keep the current TDIS Docker/ACTS 42.1.1 environment and field-only transport as the reference. The following work is planned, not implemented; actual impacts require the material budget, field map and accepted particle kinematics.
+
+| Priority | To do | Expected impact and acceptance check |
+| --- | --- | --- |
+| 1 | Obtain the simulation/engineering material inventory and signed field map; confirm particle species, production region and effects already present in simulated hits. | Establish whether omitted effects are significant. Estimate energy loss and radiation-length budget versus momentum, angle and vertex before choosing model complexity. |
+| 2 | Add a containing world and central region while preserving the mTPC measurement surfaces; initially leave material effects disabled. | Enable near-axis navigation. Verify crossings at r = 50 mm in both directions and agreement with existing field-only parameters/covariances. Do not extend the placeholder argon fill blindly to the axis. |
+| 3 | Add mean energy loss consistently to fitting, seed transport and inward extrapolation. | Avoid underestimating production momentum when material was crossed, especially for slow protons. Validate a known material slab and compare simulation/reconstruction at the same reference; backward transport must estimate upstream energy. |
+| 4 | Add multiple-scattering and energy-loss-fluctuation uncertainties. | Improve direction, impact-parameter and momentum error coverage. Validate pulls and tails versus momentum/material; random scattering cannot be undone event by event. Avoid double counting material or arbitrarily subtracting covariance. |
+| 5 | Check field scale/nonuniformity, beam-axis alignment and the proton/charge convention; introduce a mapped field if justified. | Control momentum-scale and perigee biases. Keep perigee distinct from the production vertex, and assess field/material/alignment systematics separately from statistical covariance. |
+| 6 | Validate the combined chain on representative held-out simulation. | Report bias, tails, failures and uncertainty coverage within the review scope. Add curling-track/branch tests and calibrated particle t0 when required; arrival time is not particle production time. |
+
+**Implementation gate:** adding a volume or enabling KF flags alone is insufficient. The [seed/fitter](../source/tdis/tracking/KalmanFittingFactory.cpp) and [perigee helper](../source/tdis/tracking/FittedTrackOutput.h) use separate transport paths. In the inspected [ACTS 42.1.1 MaterialInteractor](https://github.com/acts-project/acts/blob/v42.1.1/Core/include/Acts/Propagator/MaterialInteractor.hpp), surface material updates the state while volume material is recorded. Verify that the chosen material representation actually changes parameters and covariance, one contribution at a time.
+
+Truth-assisted seeding, radial projection and charge-sharing/association errors remain separate tasks. Central-volume work does not resolve them. Retain exact round-trip checks for no-material transport; use mean behavior and statistical coverage for stochastic material tests.
