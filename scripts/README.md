@@ -189,5 +189,25 @@ Keep output ROOT together with `reco.input_map.csv` and copied
 `TrackerHitMeasurementFactory:acts:use_true_hit_position` and
 `TrackerHitMeasurementFactory:acts:hit:cov:z`; seed controls keep their existing
 `TruthTracksSeedsHitsFactory` prefix. See the linked documentation for commands,
-format, compatibility assumptions and validation results. Multi-track plotting
-is not part of this implementation.
+format, compatibility assumptions and validation results.
+
+## Display a merged input frame
+
+On the host with NumPy and Matplotlib (no ROOT or reconstruction):
+
+```bash
+python3 tdis/scripts/plot_merged_event.py PATH/TO/acts_input.txt --event 7 \
+  -o tdis/tmp/merged-frame-7.pdf
+```
+
+`--event` selects the exported `Frame` ID. The PDF has five pages with four plots
+each: XY and r–z for planes 0/1, then 2/3, through 8/9, including empty planes.
+The staggered pad layout is filled by the latest TDC per cell; r–z shows all raw
+pulses, with one frame-wide TDC scale. Fixed r–z limits are z = −260…260 mm
+and r = −160…160 mm, matching the XY coordinate range.
+Every r–z panel marks all readout z planes in grey and its own plane in black.
+Occupancy is unique hit pads / 2,562; repeated pulses count once for occupancy
+and remain separate in r–z. Coordinates use pad-centre radius and stored drift
+distance, without truth XYZ or a new TDC-to-z conversion. Existing PDFs are
+refused. The pad geometry and ROOT outline renderer are shared with the fitted
+event display through `plot_readout_plane.py`.

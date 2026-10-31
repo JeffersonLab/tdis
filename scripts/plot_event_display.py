@@ -15,7 +15,8 @@ Output: a new directory containing event_NNNNNN.pdf (an overview followed by
 one populated plane per page), overview.png, plane_PP.png, and display.json.
 The JSON retains hit identities, TDC/status, fit parameters, sampled XYZ and
 available KF states. No performance report is generated; inputs are unchanged.
-The ROOT reader, helix propagation, pad layout and renderer are defined here.
+The ROOT reader, helix propagation and renderer are defined here; shared pad
+geometry is in plot_readout_plane.py.
 For performance statistics, run plot_tracking_performance.py separately.
 
 Plot conventions: full staggered pad outlines, TDC-colored hits, green plus
@@ -29,7 +30,7 @@ Lengths are mm, momenta GeV, angles rad and arrival times ns.
 Example (from /worksim; choose a new output directory):
 
     RUN=tdis/tmp/track-event-display-20261026/states-run
-    python3 tdis/python/plot_event_display.py "$RUN/reco.tdisedm.root" \
+    python3 tdis/scripts/plot_event_display.py "$RUN/reco.tdisedm.root" \
         --event 7 -o tdis/tmp/event-7-display
 """
 
@@ -43,10 +44,7 @@ import warnings
 import numpy as np
 import ROOT
 
-
-# Readout geometry, in mm; keep aligned with TdisGeometryHelper.hpp.
-PLANE_Z_MM = [-249.935, -150.065, -149.935, -50.065, -49.935,
-              49.935, 50.065, 149.935, 150.065, 249.935]
+from plot_readout_plane import PLANE_Z_MM, draw_pad_pattern
 
 
 def read_event(path, event_number, bz_override=None):
@@ -251,32 +249,6 @@ def helix_points(position, momentum, charge, bz, path_mm):
     transverse = np.hypot(*momentum[:2]) / p * path_mm * np.sinc(bend / (2 * np.pi))
     return position + np.column_stack([transverse * np.cos(phi + bend / 2),
                                       transverse * np.sin(phi + bend / 2), path_mm * momentum[2] / p])
-
-
-def draw_pad_pattern():
-    """Draw the hit-free pad layout in the current ROOT XY view, in mm.
-
-    Call after drawing the axes and retain the returned graphs until saving.
-    Graphs are ordered by ring * 122 + pad, matching pad_polygons() in the raw
-    plotter: 21 rings, 122 pads each, and an odd-ring half-pitch stagger.
-    """
-    outlines = []
-    pitch = 2 * np.pi / 122
-    for ring in range(21):
-        inner, outer = 50 + ring * 100 / 21, 50 + (ring + 1) * 100 / 21
-        for pad in range(122):
-            center = (pad + .5 * (ring % 2)) * pitch
-            angles = np.linspace(center - pitch / 2, center + pitch / 2, 5)
-            corners = np.concatenate([
-                np.column_stack([outer * np.cos(angles), outer * np.sin(angles)]),
-                np.column_stack([inner * np.cos(angles[::-1]), inner * np.sin(angles[::-1])])])
-            corners = np.vstack([corners, corners[0]])
-            outline = ROOT.TGraph(len(corners), array('d', corners[:, 0]), array('d', corners[:, 1]))
-            outline.SetLineColor(ROOT.TColor.GetColor('#d5d5d5'))
-            outline.SetLineWidth(1)
-            outline.Draw('L SAME')
-            outlines.append(outline)
-    return outlines
 
 
 def event_display(event, directory):
