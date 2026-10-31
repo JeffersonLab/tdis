@@ -207,13 +207,13 @@ Evaluation now follows independent truth/reconstructed cutflows inspired by
 the supplied EICrecon example. The notebook's `CUTS` dictionary declares every
 threshold:
 
-- Good truth: >4 distinct retained-hit rings (ACTS cylinders), with no
+- Good truth: ≥4 distinct retained-hit rings (ACTS cylinders), with no
   momentum or vertex cuts. This surface-only selection is the requested TDIS
   default. The simplified `CUTS` dictionary contains only the surface/measurement
   threshold and the shared-hit count/fraction thresholds.
   Acceptance does not require vertex x/y or assume a beam-axis vertex.
   Momentum and vertex z are retained for diagnostic plots and residuals.
-- Valid reconstructed track: >4 accepted measurements, with no seed, truth,
+- Valid reconstructed track: ≥4 accepted measurements, with no seed, truth,
   perigee or fit-quality requirement. This is the only reconstructed validity cut.
 - Match using accepted measurement → constituent raw-hit → truth-source links.
   The unique largest contributor must supply >2 distinct raw hits and ≥50% of
@@ -232,17 +232,17 @@ threshold:
   diagnostic; it does
   not classify other coherent matches as ghosts or background.
 
-| Quantity | Digitized, original velocity |
+| Quantity | Digitized, original velocity (≥4 default) |
 | --- | --- |
-| Truth with >4 retained tracking surfaces | 1,166 |
-| Valid tracks / returned tracks | 1,038 / 1,546 |
-| Unique accepted truth sources recovered / accepted truth | 1,011 / 1,166 = 86.71% |
-| Inclusive good matches / valid tracks | 1,038 / 1,038 = 100% |
-| Tracks matched to surface-qualified truth / valid tracks | 1,034 / 1,038 = 99.61% |
-| Good tracks matched to truth with ≤4 retained surfaces | 4 |
-| Extra tracks on already recovered accepted truth (clones) | 23 |
-| Ghosts / ambiguous ties / unresolved links among valid tracks | 0 / 0 / 0 |
-| Median absolute momentum error, accepted-truth perigee matches | 7.39% |
+| Truth with ≥4 retained tracking surfaces | 1,254 |
+| Valid tracks / returned tracks | 1,126 / 1,546 |
+| Unique accepted truth sources recovered / accepted truth | 1,087 / 1,254 = 86.68% |
+| Inclusive good matches / valid tracks | 1,125 / 1,126 = 99.91% |
+| Tracks matched to surface-qualified truth / valid tracks | 1,121 / 1,126 = 99.56% |
+| Good tracks matched to truth with <4 retained surfaces | 4 |
+| Extra tracks on already recovered accepted truth (clones) | 34 |
+| Ghosts / ambiguous ties / unresolved links among valid tracks | 1 / 0 / 0 |
+| Median absolute momentum error, accepted-truth perigee matches | 7.46% |
 
 The actual available truth identifies source records, not separate secondary
 particles. There is no generatorStatus or DIS/background tag, so the slide's
@@ -254,11 +254,12 @@ analysis is superseded by this surface-only selection. Momentum-binned
 efficiencies include the complete accepted population, including p < 0.3 GeV/c;
 their stored numerator/denominator counts sum to the reported total efficiency.
 
-Neither matching nor efficiency/purity denominators use seed labels.
-The [validation script](../tmp/validate_pandas_notebook.py) compares every
+Neither matching nor efficiency/purity denominators use seed labels. Both notebooks now execute checks that exactly four passes and three fails; the shared-hit rule remains >2 distinct raw hits and ≥50%.
+
+The earlier >4-cut [validation script](../tmp/validate_pandas_notebook.py) compares every
 track assignment, truth row, selected-hit link, frame/bin count and aggregate
 metric against the retained digitized analysis. It also tests wrong-seed
-association, clones, exact 50% matches, ties, strict thresholds, unknown
+association, clones, exact 50% matches, ties, the previous strict thresholds, unknown
 ownership, missing links, empty selections, overlapping cluster constituents
 and frame-local IDs. Removing/falsifying seed references gives identical
 matching outputs for all 100 frames. A second fresh-kernel execution skips
@@ -267,18 +268,17 @@ run, while producing the same analysis results. Resolution references and
 event-view truth colors continue to come from hit matching.
 
 Reconstruction itself remains truth initialized. These are conditional
-source-level results, not performance with an independent seeder. Zero
-observed ghosts in this finite sample does not establish a zero fake rate.
-No independent-particle binomial uncertainty is assigned to sources sharing
+source-level results, not performance with an independent seeder. A finite-sample ghost count does not establish a general fake rate.
+With the inclusive cut the baseline contains one unmatched valid track under these rules. No independent-particle binomial uncertainty is assigned to sources sharing
 a frame. Earlier seed-relative pass rates and wrong-seed-source fractions
 are superseded as tracking-efficiency/purity metrics.
 
 Run data, immutable source snapshots, exact commands/checksums, ROOT/CSV,
 association tables and PNG/PDF figures are in
 `tmp/merged-20x100-native-w7w3tjom/`. Current analysis products are isolated in
-its `seed_independent_analysis/` subdirectory, including per-truth acceptance,
+its `seed_independent_analysis_ge4/` subdirectory, including per-truth acceptance,
 per-track matches, constituent links and binned efficiency numerators/denominators;
-see the [computed summary](../tmp/merged-20x100-native-w7w3tjom/seed_independent_analysis/analysis_summary.md)
+see the [computed summary](../tmp/merged-20x100-native-w7w3tjom/seed_independent_analysis_ge4/analysis_summary.md)
 and [run manifest](../tmp/merged-20x100-native-w7w3tjom/run.json).
 The source bundle is
 `EPC-4p7T-xyzHits-ChargeSharing/merged/g4sbsout_EPCEvents_0_n20_3.20636cm_9cc724467feb/`.
@@ -297,10 +297,11 @@ unchanged, and reconstruction was not rerun.
 
 #### Reconstructed versus missed truth sources
 
-Notebook section 9 adds a pandas comparison of the 1,011 reconstructed and
-155 missed sources in the >4-retained-surface population. A separate table
-accounts for all 2,000 source records: 426 have no retained hits, 408 have
-1–4 retained rings (4 have a qualifying match), and 1,166 pass the surface cut.
+Notebook section 9 compares 1,087 reconstructed and 167 missed sources in
+the ≥4-retained-surface population. A separate table accounts for all 2,000
+source records: 426 have no retained hits, 320 have 1–3 retained rings, and
+1,254 pass the inclusive surface cut. Four good tracks match sources below
+the truth-acceptance threshold; the population table counts sources uniquely.
 Each source contributes once, independent of clones and seed labels.
 
 The section compares original valid pulse counts, retained pulses, distinct
@@ -318,7 +319,7 @@ population, ring-start and missed-hit evidence tables. The fresh-kernel
 validation also checks these new exports with original-file/control access
 blocked.
 
-The strongest observed separation is the first retained ring: 912/927 = 98.4%
+Historical >4-cut diagnostics (retained for comparison; use the executed ≥4 notebook for current values): the strongest observed separation was the first retained ring: 912/927 = 98.4%
 recovery for ring-0 sources versus 99/239 = 41.4% for later starts. The difference
 persists within broad retained-ring-count groups. Median original valid pulses
 are 133 versus 125 for reconstructed/missed sources, while retained pulses are
@@ -1086,3 +1087,12 @@ Deliver exporter/reader and shared-pool reconstruction changes as reviewable
 parts of the same required workflow, with common fixtures and parity tests.
 Transport alone is not completion: every seed must demonstrably search its
 frame-wide pool. Until those gates pass, `--acts_input` remains planned.
+
+
+#### Inclusive four-hit default and inward-mode comparison
+
+The default minimum is now **at least four**, applied to accepted measurements for reconstructed tracks and distinct retained rings for truth sources. Repeated pulses do not inflate truth surface coverage; the shared-hit matching requirement (>2 hits, ≥50%, unique largest contributor) is unchanged. Histograms, population labels and the first ring-count group (4–7) include the boundary consistently. All user-added notebook cells are preserved. This is an analysis-selection update; no reconstruction or seeding threshold changes.
+
+The executed [inward comparison notebook](../notebooks/merged_event_validation_20x100_inward.ipynb) and [HTML report](../notebooks/merged_event_validation_20x100_inward.html) apply the same inclusive cut to the saved baseline, new default and legacy/relaxed-miss controls. Baseline valid tracks/source recovery are 1126 and 1087/1254 (86.68%); the new default gives 994 and 969/1254 (77.27%). Both controls recover the baseline counts. The initial-acquisition/miss-budget regression remains unresolved; changing the analysis threshold does not fix it.
+
+All raw/ROOT reconstruction products are reused. New tables/figures are under each run's `seed_independent_analysis_ge4/`; earlier >4-cut reports and outputs remain historical. The previous primary notebook/HTML were retained reversibly under `tmp/retained/2026-10-31/inclusive-four-101619/`, with moves logged in `tmp/file_actions.log`.

@@ -377,3 +377,8 @@ The same original-velocity 20×100 merged benchmark was rerun with the installed
 All 136 dropped seeds first accepted a baseline hit at ring 3 or later. The new two-miss limit is applied before acquisition, although the frame's first occupied ring need not be the seed's physical starting ring. Seventy-two dropped fits previously had >4 accepted measurements; further tracks are shortened after acquisition. Current `allow_inward=false` reproduces all baseline CSVs exactly, and a diagnostic miss allowance of 21 restores 1546 fits, 1038 valid tracks and 1011 recovered sources. The latter is not adopted as a default.
 
 Before treating the default inward mode as validated for merged frames, separate initial acquisition from continuation and test a seed-local starting surface/cell or reliable segment; enforce the intended one/two-ring gap rule on the acquired trajectory. Keep this issue separate from future turning-point clustering. This follow-up changes no runtime code/default and makes no blanket “everything works” claim.
+
+
+### Updated default acceptance: at least four hits
+
+The analysis now requires ≥4 accepted measurements per reconstructed track and ≥4 distinct retained rings per truth source. The >2-shared-hit and ≥50% matching requirements are unchanged. Earlier >4 figures above remain historical. The [executed inclusive-cut comparison](../notebooks/merged_event_validation_20x100_inward.ipynb) gives baseline 1126 valid tracks and 1087/1254 recovered sources (86.68%), versus 994 and 969/1254 (77.27%) for the new default. Legacy and relaxed-miss controls recover baseline counts; no runtime/default policy was changed. Exactly-four boundary checks and both full notebook executions pass.
