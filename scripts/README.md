@@ -135,3 +135,48 @@ used per fitted track; `track_measurement_counts.csv` contains those totals.
 Here `rphi = Rφ`, and "residual predicted" means measured minus predicted.
 
 See the [hit-level study](../docs/kf-hit-diagnostics-study.md) for results and limits.
+
+## Standalone raw-event merging
+
+Prepare shared raw-hit frames for future GNN and ACTS development on the host,
+with Python 3.9+ and no package/container dependencies:
+
+```bash
+# Default: infer source drift velocity from zToGem/TDC.
+python tdis/scripts/merge_tdis_events.py \
+  EPC-4p7T-NoxyzHits-ChargeSharing/g4sbsout_EPCEvents_0.txt -n 50
+
+# Optional velocity in cm/1000 ns; scale zToGem and label output with _5cm.
+python tdis/scripts/merge_tdis_events.py \
+  EPC-4p7T-NoxyzHits-ChargeSharing/g4sbsout_EPCEvents_0.txt -n 50 \
+  --drift-velocity 5
+```
+
+`--drift-time-ns 1000` is the equivalent 5 cm crossing-time input. Outputs are
+`<input_folder>/merged/<input_stem>_n50_5cm_<config_hash>/`, containing pulse,
+source-record and frame CSVs plus metadata. No pad averaging or 200 ns pulse
+suppression is applied. Source TDC/truth are preserved; derived drift scaling
+can exceed the nominal chamber depth and is explicitly flagged.
+
+Timing defaults inherit the newer notebook's proportions and adapt to the
+effective velocity; separate arrival/readout bounds, optional first-hit
+alignment, added Gaussian resolution, seed and batching are configurable.
+See [investigation, assumptions, output schema and examples](../docs/event-merging.md).
+This script does not run TDIS reconstruction or import the GNN package.
+
+The implemented [frame-aware TDIS/ACTS input](../docs/event-merging.md#implemented-frame-input-and-replaceable-seeding)
+adds `--acts-input` (alias `--acts_input`) and `--from-merged DIRECTORY`.
+The latter exports final schema-1/2 tables without repeating noise/cuts or drift
+calibration. Products are `acts_input.txt`, a complete `.map.csv` and a manifest.
+TDIS reads one event per frame, preserves independent truth/hit associations,
+and builds measurements from all frame hits before seeding. Every seed searches
+the same frame pool. The current one-hit/one-measurement factory can later
+implement clustering while preserving all constituent raw-hit relations.
+
+Keep output ROOT together with `reco.input_map.csv` and copied
+`reco.input_N.map.csv`/`.manifest.json` provenance. Measurement controls now use
+`TrackerHitMeasurementFactory:acts:use_true_hit_position` and
+`TrackerHitMeasurementFactory:acts:hit:cov:z`; seed controls keep their existing
+`TruthTracksSeedsHitsFactory` prefix. See the linked documentation for commands,
+format, compatibility assumptions and validation results. Multi-track plotting
+is not part of this implementation.
