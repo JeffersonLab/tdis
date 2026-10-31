@@ -74,82 +74,42 @@ void KalmanFittingFactory::Configure() {
     m_acts_logger = Acts::getDefaultLogger("KalmanFittingFactory", lvl);
 }
 
-void KalmanFittingFactory::fillMeasurements(
-    tdis::TrackSeed trackSeed,
-    std::shared_ptr<ActsExamples::MeasurementContainer>& actsMeasurements,
-    std::vector<Acts::SourceLink>& sourceLinks) {
-    auto geometry = m_acts_geo_svc->GetTrackingGeometry();
-
-    actsMeasurements = std::make_shared<ActsExamples::MeasurementContainer>();
-
-    auto podioPerigee = trackSeed.getPerigee();
-
+KalmanFittingFactory::FrameMeasurements KalmanFittingFactory::buildFrameMeasurements(
+    const tdis::Measurement2DCollection& measurements) {
+    FrameMeasurements frame;
+    auto acts = std::make_shared<ActsExamples::MeasurementContainer>();
     std::set<Acts::GeometryIdentifier> linkedSurfaces;
-    for (auto measurement : trackSeed.getMeasurements()) {
-        // There always should be at least 1 reconstructed hit attached to measurement
-        auto reconstructedHit = measurement.getHits().at(0);
-        auto mcHit = reconstructedHit.getRawHit();
-
-        m_log->debug(
-            "   id={:<4} plane={:<3} ring={:<3} pad={:<3}, x={:<7.2f} y={:<7.2f}, z={:<7.2f}, Perigee.z={:<6.2f} surf-id={}",
-            mcHit.id().index, mcHit.getPlane(), mcHit.getRing(), mcHit.getPad(),
-            mcHit.getTruePosition().x / Acts::UnitConstants::mm,
-            mcHit.getTruePosition().y / Acts::UnitConstants::mm,
-            mcHit.getTruePosition().z / Acts::UnitConstants::mm,
-            podioPerigee.z / Acts::UnitConstants::mm,
-            measurement.getSurface());
-
-        // FIX: null-check BEFORE dereference (original code dereferenced then null-checked)
-        auto surfaceFromTrkGeo =
-            geometry->findSurface(Acts::GeometryIdentifier(measurement.getSurface()));
-        if (surfaceFromTrkGeo == nullptr) {
-            auto msg = fmt::format(
-                "For ring = {}, we can't find back the surface with id = {}. It is "
-                "trackingGeometry->findSurface==NULL. Track fitting will fail soon (!)",
-                mcHit.getRing(), measurement.getSurface());
-            m_log->critical(msg);
-            throw std::runtime_error(msg);
-        }
-        auto surfaceGeoId = surfaceFromTrkGeo->geometryId();
-
-        // Indices refer to this seed's ACTS measurement container, not global EDM IDs.
-        ActsExamples::IndexSourceLink sourceLink(surfaceGeoId, actsMeasurements->size());
-        // KalmanFitter takes one link per surface. The calibrator evaluates all
-        // candidates on that surface and replaces this representative link.
-        if (linkedSurfaces.insert(surfaceGeoId).second) {
-            sourceLinks.emplace_back(sourceLink);
-        }
-
-        // 1) Prepare the data vector (size=2)
-        Acts::Vector2 loc2D = Acts::Vector2::Zero();
-        loc2D[Acts::eBoundLoc0] = measurement.getLoc().a;
-        loc2D[Acts::eBoundLoc1] = measurement.getLoc().b;
-
-        // 2) Prepare the 2x2 covariance
-        Acts::SquareMatrix2 cov2D = Acts::SquareMatrix2::Zero();
-        cov2D(0, 0) = measurement.getCovariance().xx;
-        cov2D(1, 1) = measurement.getCovariance().yy;
-        cov2D(0, 1) = measurement.getCovariance().xy;
-        cov2D(1, 0) = measurement.getCovariance().xy;
-
-        actsMeasurements->emplaceMeasurement<2>(
-            surfaceGeoId, std::array{Acts::eBoundLoc0, Acts::eBoundLoc1},
-            loc2D,
-            cov2D);
+    for (auto measurement : measurements) {
+        const Acts::GeometryIdentifier surface(measurement.getSurface());
+        const auto index = acts->size();
+        if (linkedSurfaces.insert(surface).second)
+            frame.sourceLinks.emplace_back(ActsExamples::IndexSourceLink(surface, index));
+        Acts::Vector2 loc(measurement.getLoc().a, measurement.getLoc().b);
+        Acts::SquareMatrix2 cov;
+        cov << measurement.getCovariance().xx, measurement.getCovariance().xy,
+               measurement.getCovariance().xy, measurement.getCovariance().yy;
+        if (!loc.allFinite() || !cov.allFinite() || cov(0, 0) <= 0 || cov(1, 1) <= 0 || cov.determinant() <= 0)
+            throw std::runtime_error("Invalid frame measurement position/covariance");
+        acts->emplaceMeasurement<2>(surface, std::array{Acts::eBoundLoc0, Acts::eBoundLoc1}, loc, cov);
+        frame.edm.push_back(measurement);
     }
+    frame.acts = std::move(acts);
+    return frame;
 }
 
-
-void KalmanFittingFactory::processTrack(tdis::TrackSeed trackSeed, int32_t runNumber, uint64_t eventNumber) {
+void KalmanFittingFactory::processTrack(tdis::TrackSeed trackSeed, const FrameMeasurements& frame,
+                                       int32_t runNumber, uint64_t eventNumber) {
 
     auto geoContext = m_acts_geo_svc->GetActsGeometryContext();
     Acts::MagneticFieldContext magContext;
     Acts::CalibrationContext   calibContext;
 
-    // Fill measurements from our trackSeed object
-    std::shared_ptr<ActsExamples::MeasurementContainer> actsMeasurements;
-    std::vector<Acts::SourceLink> sourceLinks;
-    fillMeasurements(trackSeed, actsMeasurements, sourceLinks);
+    const auto& actsMeasurements = frame.acts;
+    const auto& sourceLinks = frame.sourceLinks;
+    if (!trackSeed.getInitParams().isAvailable()) {
+        m_log->warn("Seed {} has no initial parameters", trackSeed.id().index);
+        return;
+    }
 
     if (sourceLinks.empty()) {
         m_log->warn("Track seed ID='{}' has no measurements", trackSeed.id().index);
@@ -167,9 +127,10 @@ void KalmanFittingFactory::processTrack(tdis::TrackSeed trackSeed, int32_t runNu
     // candidate cylinder, independently of input time ordering or repeated pads.
     const Acts::Surface* startSurf = nullptr;
     double firstRadius = std::numeric_limits<double>::infinity();
-    for (const auto& measurement : trackSeed.getMeasurements()) {
+    for (const auto& measurement : frame.edm) {
         const auto* surface = m_acts_geo_svc->GetTrackingGeometry()->findSurface(
             Acts::GeometryIdentifier(measurement.getSurface()));
+        if (!surface) throw std::runtime_error("Frame measurement refers to an unknown surface");
         const auto& bounds = dynamic_cast<const Acts::CylinderBounds&>(surface->bounds());
         const double radius = bounds.get(Acts::CylinderBounds::eR);
         if (radius < firstRadius) {
@@ -297,8 +258,19 @@ void KalmanFittingFactory::processTrack(tdis::TrackSeed trackSeed, int32_t runNu
         m_log->warn("Non-finite seed parameters or covariance; skipping track {}", trackSeed.id().index);
         return;
     }
-    const Acts::BoundTrackParameters initialParameters(
-        perigee, seedParameters, actsCov, Acts::ParticleHypothesis::proton());
+    // The mass hypothesis belongs to the seed state, independently of truth.
+    // Zero preserves old persisted seeds that did not set their PDG field.
+    const auto pdg = std::abs(static_cast<int64_t>(podioInitParams.getPdg()));
+    Acts::ParticleHypothesis hypothesis = Acts::ParticleHypothesis::proton();
+    switch (pdg) {
+        case 0: case 2212: break;
+        case 11: hypothesis = Acts::ParticleHypothesis::electron(); break;
+        case 13: hypothesis = Acts::ParticleHypothesis::muon(); break;
+        case 211: hypothesis = Acts::ParticleHypothesis::pion(); break;
+        case 321: hypothesis = Acts::ParticleHypothesis::kaon(); break;
+        default: throw std::runtime_error("Unsupported seed particle hypothesis");
+    }
+    const Acts::BoundTrackParameters initialParameters(perigee, seedParameters, actsCov, hypothesis);
 
     // The central region is outside the tracking volume. Propagate explicitly
     // to the first cylinder without geometry navigation, including covariance
@@ -413,25 +385,24 @@ void KalmanFittingFactory::processTrack(tdis::TrackSeed trackSeed, int32_t runNu
         return;
     }
 
-    m_log->info("Track seed {}: evaluated {} candidate measurements on {} selected cylinders",
+    m_log->info("Track seed {}: {} frame measurements available; {} cylinders evaluated",
                 trackSeed.id().index, actsMeasurements->size(), calibrator.selectedCandidates().size());
     for (const auto& [surface, index] : calibrator.selectedCandidates()) {
         m_log->debug("Selected surface {} candidate {} (EDM measurement {})",
-                     surface.value(), index, trackSeed.getMeasurements()[index].getObjectID().index);
+                     surface.value(), index, frame.edm[index].getObjectID().index);
     }
 
     auto& trackProxy = result.value();
     // ACTS's vector track container defaults to a pion hypothesis. Preserve the
     // hypothesis actually used for fitting and for the inward time transport.
     trackProxy.setParticleHypothesis(initialParameters.particleHypothesis());
-    auto  mcTrack    = trackSeed.getMcTrack();
+    const auto mcTrack = trackSeed.getMcTrack();
 
-    // ACTS can return accepted filter states without a reference when geometry
-    // navigation ends before its finalization actor runs after a last-layer
-    // outlier. Recover only when all requested cylinders were visited: an
-    // incomplete navigation must remain a failure. Never substitute the seed.
-    if (!trackProxy.hasReferenceSurface() && trackProxy.nMeasurements() > 0 &&
-        calibrator.selectedCandidates().size() == sourceLinks.size()) {
+    // A successful geometry-navigated fit may stop before cylinders populated
+    // only by another particle. Recover its accepted states, never seed values.
+    // Propagator errors still fail above; visiting every frame surface is not
+    // a completion requirement for an individual short/curled track.
+    if (!trackProxy.hasReferenceSurface() && trackProxy.nMeasurements() > 0) {
         auto smoothed = kfSmoother(geoContext, vTraj, trackProxy.tipIndex(), *m_acts_logger);
         if (smoothed.ok()) {
             for (auto state : trackProxy.trackStatesReversed()) {
@@ -509,9 +480,11 @@ void KalmanFittingFactory::processTrack(tdis::TrackSeed trackSeed, int32_t runNu
     }
 
     m_log->debug("trackProxy.tipIndex() = {}", trackProxy.tipIndex());
+    if (mcTrack.isAvailable()) {
     m_log->debug("mcTrack.mom = {} reco mom = {}", mcTrack.getMomentum(), trackProxy.absoluteMomentum());
     m_log->debug("mcTrack.theta [rad] = {} reco [rad] = {}", mcTrack.getTheta(), trackProxy.theta());
     m_log->debug("mcTrack.phi [rad] = {} reco [rad] = {}", mcTrack.getPhi(), trackProxy.phi());
+    }
     m_log->debug("reco chi2 {} nDoF {} chi2/ndof {}",
                  trackProxy.chi2(), trackProxy.nDoF(),
                  trackProxy.chi2() / trackProxy.nDoF());
@@ -560,8 +533,8 @@ void KalmanFittingFactory::processTrack(tdis::TrackSeed trackSeed, int32_t runNu
             if (state.hasUncalibratedSourceLink()) {
                 const auto index = state.getUncalibratedSourceLink()
                     .template get<ActsExamples::IndexSourceLink>().index();
-                if (index < trackSeed.getMeasurements().size()) {
-                    measurementId = trackSeed.getMeasurements()[index].getObjectID().index;
+                if (index < frame.edm.size()) {
+                    measurementId = frame.edm[index].getObjectID().index;
                 }
             }
             for (const std::string stage : {"predicted", "filtered", "smoothed"}) {
@@ -609,7 +582,7 @@ void KalmanFittingFactory::processTrack(tdis::TrackSeed trackSeed, int32_t runNu
                                                    state.calibratedCovariance<2>();
             const double chi2 = residual.dot(innovation.ldlt().solve(residual));
             const auto index = state.getUncalibratedSourceLink().get<ActsExamples::IndexSourceLink>().index();
-            const auto raw = trackSeed.getMeasurements()[index].getHits()[0].getRawHit();
+            const auto raw = frame.edm[index].getHits()[0].getRawHit();
             Acts::Vector2 smoothedResidual = Acts::Vector2::Constant(NAN);
             if (state.hasSmoothed()) {
                 smoothedResidual = state.calibrated<2>() - state.smoothed().head<2>();
@@ -628,7 +601,7 @@ void KalmanFittingFactory::processTrack(tdis::TrackSeed trackSeed, int32_t runNu
                         chi2, state.chi2(), state.predicted()[Acts::eBoundQOverP],
                         state.hasFiltered() ? state.filtered()[Acts::eBoundQOverP] : NAN,
                         state.hasSmoothed() ? state.smoothed()[Acts::eBoundQOverP] : NAN,
-                        trackSeed.getMeasurements()[index].getObjectID().index,
+                        frame.edm[index].getObjectID().index,
                         calibrator.candidateCount(state.referenceSurface().geometryId()),
                         state.predicted()[Acts::eBoundLoc0], state.predicted()[Acts::eBoundLoc1],
                         state.predictedCovariance()(0, 0), state.predictedCovariance()(0, 1),
@@ -772,8 +745,8 @@ void KalmanFittingFactory::processTrack(tdis::TrackSeed trackSeed, int32_t runNu
                     .template get<ActsExamples::IndexSourceLink>();
                 std::size_t measIndex = sourceLink.index();
 
-                if (measIndex < trackSeed.getMeasurements().size()) {
-                    auto measurement = trackSeed.getMeasurements()[measIndex];
+                if (measIndex < frame.edm.size()) {
+                    auto measurement = frame.edm[measIndex];
 
                     if (typeFlags.test(Acts::TrackStateFlag::MeasurementFlag)) {
                         track.addToMeasurements(measurement);
@@ -797,8 +770,11 @@ void KalmanFittingFactory::processTrack(tdis::TrackSeed trackSeed, int32_t runNu
 void KalmanFittingFactory::Execute(int32_t run_number, uint64_t event_number) {
     using namespace Acts::UnitLiterals;
 
+    const auto frame = buildFrameMeasurements(*m_in_measurements());
+    m_log->info("Frame {}: {} measurements available to each of {} seeds", event_number,
+                frame.edm.size(), m_in_trackSeeds()->size());
     for (const auto& trackSeed : *m_in_trackSeeds()) {
-        processTrack(trackSeed, run_number, event_number);
+        processTrack(trackSeed, frame, run_number, event_number);
     }
 }
 

@@ -69,6 +69,9 @@ add_executable(tdis
         geometry/MtpcDetectorElement.cpp
         geometry/MtpcDetectorElement.h
 
+        tracking/TrackerHitMeasurementFactory.h
+        tracking/TrackerHitMeasurementFactory.cpp
+
         tracking/TruthTracksSeedsHitsFactory.h
         tracking/TruthTracksSeedsHitsFactory.cpp
 
@@ -170,6 +173,14 @@ if(BUILD_TESTING)
     target_include_directories(test_pad_geometry PRIVATE "${CMAKE_CURRENT_LIST_DIR}" "${Acts_HOME_INCLUDE}")
     target_link_libraries(test_pad_geometry PRIVATE ActsCore)
     add_test(NAME pad_geometry COMMAND test_pad_geometry)
+    # Exercise the production source/factories/writers with small framed fixtures.
+    get_target_property(frame_test_sources tdis SOURCES)
+    list(REMOVE_ITEM frame_test_sources main.cpp)
+    add_executable(test_merged_frame ../tests/test_merged_frame.cpp ${frame_test_sources})
+    target_include_directories(test_merged_frame PRIVATE $<TARGET_PROPERTY:tdis,INCLUDE_DIRECTORIES>)
+    target_link_libraries(test_merged_frame PRIVATE $<TARGET_PROPERTY:tdis,LINK_LIBRARIES>)
+    add_test(NAME merged_frame COMMAND test_merged_frame)
+    set_tests_properties(merged_frame PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
 endif()
 
 # Find the installed data model libraries alongside this installation on Linux.

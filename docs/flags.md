@@ -104,8 +104,9 @@ See [CSV/reference-state conventions](csv.md#fitted_trackscsv).
 
 If ACTS returns accepted filter states without reference parameters after a
 last-layer rejection, TDIS explicitly smooths the chain and uses the first
-accepted cylinder. Recovery requires every requested cylinder to have been
-visited; incomplete navigation remains a fit failure. See the
+accepted cylinder. For a successfully returned fit, recovery does not require visiting every
+frame cylinder: unrelated outer hits must not invalidate a shorter track.
+Propagation errors still fail; only accepted smoothed states are recovered. See the
 [hit-level study](kf-hit-diagnostics-study.md) for evidence and remaining issues.
 
 The candidate-selection regression test can be run after building with
@@ -115,7 +116,12 @@ Perigee transport and Cartesian covariance tests run with
 
 ### Hit resolution
 
-- `TruthTracksSeedsHitsFactory:acts:hit:cov:z`: default 0.25 mm², the local cylinder z variance. With drift velocity 5 cm / 1000 ns = 0.05 mm/ns and timing standard deviation 10 ns, σz = vdrift × σt = 0.5 mm. The same variance is stored in TrackerHit local covariance and Measurement2D. Override this variance directly for other resolutions.
+Measurement controls now belong to `TrackerHitMeasurementFactory`, independently
+of the replaceable truth seed producer. Set
+`TrackerHitMeasurementFactory:acts:use_true_hit_position=false` to force
+pad/drift positions while preserving finite truth XYZ in the raw collection.
+
+- `TrackerHitMeasurementFactory:acts:hit:cov:z`: default 0.25 mm², the local cylinder z variance. With drift velocity 5 cm / 1000 ns = 0.05 mm/ns and timing standard deviation 10 ns, σz = vdrift × σt = 0.5 mm. The same variance is stored in TrackerHit local covariance and Measurement2D. Override this variance directly for other resolutions.
 
 The 10 ns resolution is interpreted as one standard deviation, rather than a
 time-bin width. This models the timing contribution alone; diffusion, drift-speed

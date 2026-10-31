@@ -17,6 +17,7 @@
 #include "logging/LogService.hpp"
 #include "tracking/KalmanFittingFactory.h"
 #include "tracking/TruthTracksSeedsHitsFactory.h"
+#include "tracking/TrackerHitMeasurementFactory.h"
 
 struct ProgramArguments {
     std::map<std::string, std::string> params;
@@ -118,22 +119,25 @@ int main(int argc, char* argv[]) {
     // (!) We are not using TGeometry at all right now. Enable if needed
     // app.ProvideService(std::make_shared<tdis::tracking::TGeoGeometryService>());
 
+    auto measurementGenerator = new JOmniFactoryGeneratorT<tdis::tracking::TrackerHitMeasurementFactory>();
+    measurementGenerator->AddWiring("TrackerHitMeasurementFactory",
+        {"DigitizedMtpcMcHits"}, {"TrackerHits", "Measurements2D"});
+    app.Add(measurementGenerator);
+
     auto truthTrackInitGenerator = new JOmniFactoryGeneratorT<tdis::tracking::TruthTracksSeedsHitsFactory>();
     truthTrackInitGenerator->AddWiring(
         "TruthTracksSeedsHitsFactory",
-        {"DigitizedMtpcMcTracks"},
+        {"DigitizedMtpcMcTracks", "Measurements2D"},
         {
             "TruthTrackSeeds",
             "TruthTrackParameters",
-            "TrackerHits",
-            "Measurements2D",
         });
     app.Add(truthTrackInitGenerator);
 
     auto kalmanFitterGenerator = new JOmniFactoryGeneratorT<tdis::tracking::KalmanFittingFactory>();
     kalmanFitterGenerator->AddWiring(
         "KalmanFittingFactory",
-        {"TruthTrackSeeds" },
+        {"TruthTrackSeeds", "Measurements2D"},
         {"FittedTrajectories", "FittedTrackParameters", "FittedTracks"});
     app.Add(kalmanFitterGenerator);
 

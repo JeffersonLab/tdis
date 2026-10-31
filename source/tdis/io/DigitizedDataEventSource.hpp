@@ -16,13 +16,14 @@
  *  Each subsequent line is one hit:
  *      1. Time of arrival at pad  (ns)
  *      2. Amplitude               (ADC bin of SAMPA)
+ *  Six-column layout:
  *      3. Ring   (0 = innermost)
  *      4. Pad    (0 at φ=0, clockwise)
  *      5. Plane  (0 upstream … 9 downstream)
  *      6. ZtoGEM (m)
- *      7. TrueX  (m)   ← optional; absent in some files
- *      8. TrueY  (m)   ← optional
- *      9. TrueZ  (m)   ← optional
+ *  Nine-column layout: time ADC trueX trueY trueZ ring pad plane zToGem.
+ *  Both layouts may have a trailing PID. TDIS_MERGED 1 frames use the
+ *  separately documented explicit truth/global-hit records.
  *
  *  Example:
  *
@@ -44,6 +45,7 @@
 
 #include <Acts/Definitions/Units.hpp>
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <iostream>
 #include <limits>
@@ -53,35 +55,14 @@
 
 #include "geometry/TdisGeometryHelper.hpp"
 #include "logging/LogService.hpp"
+#include "MergedFrameReader.h"
+#include <filesystem>
+#include <map>
 #include "podio_model/DigitizedMtpcMcHitCollection.h"
 #include "podio_model/DigitizedMtpcMcTrackCollection.h"
 #include "podio_model/EventInfoCollection.h"
 
 namespace tdis::io {
-
-// ---------------------------------------------------------------------------
-// POD helpers for in-memory representation before copying to PODIO objects
-// ---------------------------------------------------------------------------
-
-struct DigitizedReadoutHit {
-    double time;    // Time of arrival at pad (ns)
-    double adc;     // Amplitude (ADC bin of SAMPA)
-    int    ring;    // Ring index (0 = innermost)
-    int    pad;     // Pad index (0 at φ=0, clockwise)
-    int    plane;   // Plane index (0 upstream … 9 downstream)
-    double zToGem;  // Distance to GEM (m)
-    double true_x;  // True hit X (m); quiet_NaN when not provided
-    double true_y;  // True hit Y (m); quiet_NaN when not provided
-    double true_z;  // True hit Z (m); quiet_NaN when not provided
-};
-
-struct DigitizedReadoutTrack {
-    double momentum;  // (GeV/c)
-    double theta;     // (degrees)
-    double phi;       // (degrees)
-    double vertexZ;   // (m)
-    std::vector<DigitizedReadoutHit> hits;
-};
 
 // ---------------------------------------------------------------------------
 // Event source
@@ -91,6 +72,8 @@ class DigitizedDataEventSource : public JEventSource {
 
     std::ifstream m_input_file;
     size_t        m_current_line_index = 0;
+    std::unique_ptr<MergedFrameReader> m_frameReader;
+    inline static std::atomic<uint64_t> s_nextEventNumber{0};
     std::shared_ptr<spdlog::logger> m_log;
 
 public:
@@ -121,6 +104,7 @@ public:
     Service<services::LogService> m_log_svc{this};
 
 private:
+    Result EmitFrame(JEvent& event);
     /// Parses a hit line token vector into a DigitizedReadoutHit.
     bool ParseTrackHit(const std::vector<std::string>& tokens,
                        DigitizedReadoutHit&             result);
@@ -163,9 +147,21 @@ inline void DigitizedDataEventSource::Open() {
         m_log->error(msg);
         throw std::runtime_error(msg);
     }
+    // Detect the versioned format without consuming legacy input.
+    const auto start = m_input_file.tellg();
+    std::vector<std::string> first;
+    for (std::string line; std::getline(m_input_file, line);) {
+        first = SplitDataString(line);
+        if (!first.empty() && !first[0].starts_with('#')) break;
+    }
+    m_input_file.clear();
+    m_input_file.seekg(start);
+    if (!first.empty() && first[0] == "TDIS_MERGED")
+        m_frameReader = std::make_unique<MergedFrameReader>(m_input_file);
 }
 
 inline void DigitizedDataEventSource::Close() {
+    m_frameReader.reset();
     m_input_file.close();
 }
 
@@ -184,27 +180,6 @@ inline void PrintStreamError(const std::ifstream& file) {
     } else if (file.eof()) {
         std::cout << "End of file reached.\n";
     }
-}
-
-static std::vector<std::string> SplitDataString(const std::string& line) {
-    std::vector<std::string> tokens;
-    const char* str = line.data();
-    const char* end = str + line.size();
-
-    while (str < end) {
-        // Skip leading whitespace
-        while (str < end && std::isspace(static_cast<unsigned char>(*str)))
-            ++str;
-
-        if (str >= end) break;
-
-        const char* token_start = str;
-        while (str < end && !std::isspace(static_cast<unsigned char>(*str)))
-            ++str;
-
-        tokens.emplace_back(token_start, str - token_start);
-    }
-    return tokens;
 }
 
 /// Reads lines for the next event.
@@ -241,15 +216,7 @@ inline bool DigitizedDataEventSource::ParseTrackHeader(
     const std::vector<std::string>& tokens,
     DigitizedReadoutTrack&           result)
 {
-    if (tokens.size() < 4) {
-        m_log->warn("Cannot parse track header: expected ≥4 tokens, got {} near line {}",
-                    tokens.size(), m_current_line_index);
-        return false;
-    }
-    result.momentum = std::stod(tokens[0]);   // GeV/c
-    result.theta    = std::stod(tokens[1]);   // degrees
-    result.phi      = std::stod(tokens[2]);   // degrees
-    result.vertexZ  = std::stod(tokens[3]);   // m
+    parseTrackHeader(tokens, result);
     return true;
 }
 
@@ -260,40 +227,8 @@ inline bool DigitizedDataEventSource::ParseTrackHit(
     const std::vector<std::string>& tokens,
     DigitizedReadoutHit&             result)
 {
-    if (tokens.empty()) {
-        m_log->info("Empty hit line near line {}", m_current_line_index);
-        return false;
-    }
-    if (tokens.size() < 6) {
-        m_log->warn("Cannot parse hit: expected ≥6 tokens, got {} near line {}",
-                    tokens.size(), m_current_line_index);
-        return false;
-    }
-
-    if (tokens.size() == 6) {
-        // Older files without true XYZ
-        result.time   = std::stod(tokens[0]);   // ns
-        result.adc    = std::stod(tokens[1]);   // ADC counts
-        result.ring   = std::stoi(tokens[2]);
-        result.pad    = std::stoi(tokens[3]);
-        result.plane  = std::stoi(tokens[4]);
-        result.zToGem = std::stod(tokens[5]);   // m
-
-        result.true_x = std::numeric_limits<double>::quiet_NaN();
-        result.true_y = std::numeric_limits<double>::quiet_NaN();
-        result.true_z = std::numeric_limits<double>::quiet_NaN();
-    } else {
-        // Newer files with true XYZ (columns 2-4)
-        result.time   = std::stod(tokens[0]);   // ns
-        result.adc    = std::stod(tokens[1]);   // ADC counts
-        result.true_x = std::stod(tokens[2]);   // m
-        result.true_y = std::stod(tokens[3]);   // m
-        result.true_z = std::stod(tokens[4]);   // m
-        result.ring   = std::stoi(tokens[5]);
-        result.pad    = std::stoi(tokens[6]);
-        result.plane  = std::stoi(tokens[7]);
-        result.zToGem = std::stod(tokens[8]);   // m
-    }
+    if (tokens.empty()) return false;
+    parseTrackHit(tokens, result);
     return true;
 }
 
@@ -301,9 +236,8 @@ inline bool DigitizedDataEventSource::ParseTrackHit(
 // Emit
 // ---------------------------------------------------------------------------
 inline JEventSource::Result DigitizedDataEventSource::Emit(JEvent& event) {
-    // Emit() is called from a single thread, so static state is safe here.
-    static size_t current_event_number = 0;
-    event.SetEventNumber(current_event_number++);
+    if (m_frameReader) return EmitFrame(event);
+    event.SetEventNumber(s_nextEventNumber++);
     event.SetRunNumber(22);
 
     auto lines = ReadNextEventLines(m_input_file);
@@ -426,6 +360,68 @@ inline JEventSource::Result DigitizedDataEventSource::Emit(JEvent& event) {
 
     m_log->debug("Event {} read from file starting at line {}",
                  event.GetEventNumber(), m_event_line_index);
+    return Result::Success;
+}
+
+inline JEventSource::Result DigitizedDataEventSource::EmitFrame(JEvent& event) {
+    auto frame = std::make_unique<MergedFrame>();
+    try {
+        if (!m_frameReader->next(*frame)) return Result::FailureFinished;
+    } catch (const std::exception& error) {
+        throw JException("%s: %s", GetResourceName().c_str(), error.what());
+    }
+    if (frame->id > std::numeric_limits<int>::max())
+        throw JException("Frame ID exceeds EventInfo range");
+    frame->inputFile = std::filesystem::absolute(GetResourceName()).string();
+    // Input frame IDs can repeat in different files. The event identity is
+    // unique across sources; TimesliceNumber and the map preserve the wire ID.
+    const auto eventNumber = s_nextEventNumber++;
+    if (eventNumber > static_cast<uint64_t>(std::numeric_limits<int>::max()))
+        throw JException("Event ID exceeds EventInfo range");
+    event.SetEventNumber(eventNumber);
+    event.SetRunNumber(22);
+    DigitizedMtpcMcTrackCollection podioTracks;
+    DigitizedMtpcMcHitCollection podioHits;
+    std::map<int64_t, size_t> owners;
+    for (const auto& track : frame->tracks) {
+        owners.emplace(track.id, podioTracks.size());
+        auto object = podioTracks.create();
+        object.setMomentum(track.momentum * Acts::UnitConstants::GeV);
+        object.setTheta(track.theta * Acts::UnitConstants::degree);
+        object.setPhi(track.phi * Acts::UnitConstants::degree);
+        object.setVertexZ(track.vertexZ * Acts::UnitConstants::m);
+    }
+    // Keep global insertion order stable. Relations may later be sorted separately.
+    for (const auto& hit : frame->hits) {
+        auto podioHit = podioHits.create();
+        podioHit.setTime(hit.time);  // Input and EDM both use ns; convert at the ACTS boundary.
+        podioHit.setAdc(    hit.adc);
+        podioHit.setRing(   hit.ring);
+        podioHit.setPad(    hit.pad);
+        podioHit.setPlane(  hit.plane);
+        podioHit.setZToGem( hit.zToGem * Acts::UnitConstants::m);
+
+        auto [padX, padY] = getPadCenter(hit.ring, hit.pad);
+        podioHit.setPadCenterX(padX);
+        podioHit.setPadCenterY(padY);
+
+        tdis::Vector3f truePos{
+            static_cast<float>(hit.true_x * Acts::UnitConstants::m),
+            static_cast<float>(hit.true_y * Acts::UnitConstants::m),
+            static_cast<float>(hit.true_z * Acts::UnitConstants::m)
+        };
+        podioHit.setTruePosition(truePos);
+        if (hit.truthId) podioTracks[owners.at(*hit.truthId)].addToHits(podioHit);
+    }
+    EventInfoCollection info;
+    auto identity = info.create();
+    identity.setEventNumber(static_cast<int>(eventNumber));
+    identity.setTimesliceNumber(frame->id);
+    identity.setRunNumber(event.GetRunNumber());
+    event.InsertCollection<EventInfo>(std::move(info), "EventInfo");
+    event.InsertCollection<DigitizedMtpcMcTrack>(std::move(podioTracks), "DigitizedMtpcMcTracks");
+    event.InsertCollection<DigitizedMtpcMcHit>(std::move(podioHits), "DigitizedMtpcMcHits");
+    event.Insert(frame.release());
     return Result::Success;
 }
 

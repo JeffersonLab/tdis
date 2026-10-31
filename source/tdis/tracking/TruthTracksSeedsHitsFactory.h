@@ -23,14 +23,13 @@ namespace tdis::tracking {
         // Input collections
         // -----------------------------------------------------------------------
         PodioInput<tdis::DigitizedMtpcMcTrack> m_in_mcTracks {this, {"DigitizedMtpcMcTracks"}};
+        PodioInput<tdis::Measurement2D> m_in_measurements {this, {"Measurements2D"}};
 
         // -----------------------------------------------------------------------
         // Output collections
         // -----------------------------------------------------------------------
         PodioOutput<tdis::TrackSeed>        m_out_seeds       {this, "TruthTrackSeeds"};
         PodioOutput<tdis::TrackParameters>  m_out_trackParams {this, "TruthTrackParameters"};
-        PodioOutput<tdis::TrackerHit>       m_out_trackerHits {this, "TrackerHits"};
-        PodioOutput<tdis::Measurement2D>    m_out_measurements{this, "Measurements2D"};
 
         // -----------------------------------------------------------------------
         // Services
@@ -41,20 +40,6 @@ namespace tdis::tracking {
         // -----------------------------------------------------------------------
         // Parameters
         // -----------------------------------------------------------------------
-
-        /// When true, use the MC true hit position instead of the digitized
-        /// pad-centre position. Falls back when any true coordinate is non-finite.
-        Parameter<bool> m_cfg_useTrueHitPos{this,
-            "acts:use_true_hit_position",
-            true,
-            "Use true hits xyz instead of digitized one"
-        };
-
-        Parameter<double> m_cfg_hitZVariance{this,
-            "acts:hit:cov:z",
-            0.5 * 0.5,
-            "[mm^2] Local z variance; sigma_z = (5 cm / 1000 ns) * 10 ns = 0.5 mm (1 sigma)"
-        };
 
         /// Fractional (dimensionless) 1-sigma Gaussian smear applied to the
         /// seed momentum.  E.g. 0.1 means 10 % smear.  Must NOT be multiplied
@@ -140,26 +125,6 @@ namespace tdis::tracking {
     private:
         /// Returns a sample from N(mean, stddev).
         double generateNormal(double mean, double stddev);
-
-        /**
-         * @brief Creates one TrackerHit and one Measurement2D from a single MC hit.
-         *
-         * Position is taken from the true hit XYZ when m_cfg_useTrueHitPos is set
-         * and the true coordinates are finite; otherwise the digitised pad-centre
-         * is used.  The hit is skipped (nullopt returned for both outputs) when
-         * the plane ID is invalid, the pad index is sentinel ±999, the fallback
-         * zToGem is non-finite, or the globalToLocal projection fails.
-         *
-         * @param mcHit          Source MC hit.
-         * @param event_index    Event counter (for log messages).
-         * @param plane_positions  Vector of nominal Z positions for each plane [mm].
-         * @return {TrackerHit, Measurement2D} — either both valid or both nullopt.
-         */
-        std::pair<std::optional<tdis::TrackerHit>, std::optional<tdis::Measurement2D>>
-        createHitAndMeasurement(
-            const tdis::DigitizedMtpcMcHit& mcHit,
-            uint64_t                        event_index,
-            const std::vector<double>&      plane_positions);
 
         /**
          * @brief Creates a TrackSeed with embedded TrackParameters from MC truth.

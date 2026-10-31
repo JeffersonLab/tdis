@@ -49,6 +49,7 @@ namespace tdis::tracking {
 
         // Data inputs
         PodioInput<tdis::TrackSeed> m_in_trackSeeds{this, {"TrackSeeds"}};
+        PodioInput<tdis::Measurement2D> m_in_measurements{this, {"Measurements2D"}};
 
         // Add EDM4eic outputs
         PodioOutput<tdis::Trajectory> m_out_trajectories{this};
@@ -72,10 +73,15 @@ namespace tdis::tracking {
 
         KalmanFittingFactory();
         void Configure();
-        void fillMeasurements(tdis::TrackSeed trackSeed,
-                              std::shared_ptr<ActsExamples::MeasurementContainer>& actsMeasurements,
-                              std::vector<Acts::SourceLink>& sourceLinks);
-        void processTrack(tdis::TrackSeed trackSeed, int32_t runNumber, uint64_t eventNumber);
+        // Read-only frame data; every fit owns its selector and trajectory state.
+        struct FrameMeasurements {
+            std::shared_ptr<const ActsExamples::MeasurementContainer> acts;
+            std::vector<Acts::SourceLink> sourceLinks;
+            std::vector<tdis::Measurement2D> edm; // ACTS index -> persisted object
+        };
+        static FrameMeasurements buildFrameMeasurements(const tdis::Measurement2DCollection& measurements);
+        void processTrack(tdis::TrackSeed trackSeed, const FrameMeasurements& frame,
+                          int32_t runNumber, uint64_t eventNumber);
         void Execute(int32_t run_number, uint64_t event_number);
 
     private:

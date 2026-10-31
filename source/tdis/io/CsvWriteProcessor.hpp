@@ -6,6 +6,9 @@
 #pragma once
 
 #include <limits>
+#include <filesystem>
+#include <map>
+#include "MergedFrameReader.h"
 
 #include <JANA/JEventProcessor.h>
 #include <JANA/JObject.h>
@@ -20,6 +23,7 @@
 #include "Acts/Definitions/Units.hpp"
 #include "logging/LogService.hpp"
 #include "podio_model/Measurement2D.h"
+#include "podio_model/Measurement2DCollection.h"
 #include "podio_model/Track.h"
 #include "podio_model/TrackCollection.h"
 #include "podio_model/TrackParameters.h"
@@ -33,6 +37,7 @@ namespace tdis::io{
 class CsvWriterProcessor : public JEventProcessor {
 
     // Input collections
+    PodioInput<tdis::Measurement2D> m_in_measurements{this, {"Measurements2D"}};
     PodioInput<tdis::TrackSeed> m_in_trackSeeds {this, {"TruthTrackSeeds"}};
     PodioInput<tdis::Track> m_in_fittedTracks {this, {"FittedTracks"}};
     PodioInput<tdis::Trajectory> m_in_trajectories {this, {"FittedTrajectories"}};
@@ -54,6 +59,63 @@ private:
     std::ofstream m_hitFile;
     std::ofstream m_fittedTrackFile;
     std::ofstream m_trackStateFile;
+    std::ofstream m_inputMap;
+    std::map<std::string, size_t> m_copiedInputs;
+
+    static std::string csvText(const std::string& value) {
+        std::string result = "\"";
+        for (char c : value) { result += c; if (c == '\"') result += c; }
+        return result + "\"";
+    }
+
+    void writeInputMap(const JEvent& event) {
+        // Legacy events do not carry a merged frame. Never require seed truth.
+        if (!event.GetFactory<MergedFrame>()) return;
+        const auto* frame = event.GetSingle<MergedFrame>();
+        if (!frame) return;
+        auto found = m_copiedInputs.find(frame->inputFile);
+        if (found == m_copiedInputs.end()) {
+            const size_t inputIndex = m_copiedInputs.size();
+            const std::filesystem::path input(frame->inputFile);
+            // Copy complete exporter provenance once per input, next to ROOT.
+            // The reader also accepts independently authored framed fixtures.
+            for (const auto* suffix : {".map.csv", ".manifest.json"}) {
+                auto source = input.parent_path() / (input.stem().string() + suffix);
+                if (std::filesystem::exists(source)) {
+                    auto target = m_cfg_filePrefix + ".input_" + std::to_string(inputIndex) + suffix;
+                    std::filesystem::copy_file(source, target); // fail instead of replacing provenance
+                }
+            }
+            found = m_copiedInputs.emplace(frame->inputFile, inputIndex).first;
+        }
+        const auto inputIndex = found->second;
+        auto row = [&](const char* kind, size_t index, int64_t wireId, std::string owner,
+                       std::string sourceIndex, std::string originalId, std::string pid,
+                       const std::string& association, std::string offset, std::string reference) {
+            fmt::print(m_inputMap, "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+                event.GetRunNumber(), event.GetEventNumber(), kind, index, wireId, owner,
+                sourceIndex, originalId, pid, association, offset, reference, inputIndex,
+                csvText(frame->inputFile), frame->id);
+        };
+        row("frame", 0, frame->id, "", "", "", "", "", "", "");
+        std::map<int64_t, const DigitizedReadoutTrack*> owners;
+        for (size_t i = 0; i < frame->tracks.size(); ++i) {
+            const auto& track = frame->tracks[i];
+            owners.emplace(track.id, &track);
+            row("truth", i, track.id, "", std::to_string(track.sourceIndex),
+                std::to_string(track.originalEventId), "", track.associationKind,
+                fmt::format("{:.17g}", track.timeOffset), fmt::format("{:.17g}", track.timeReference));
+        }
+        for (size_t i = 0; i < frame->hits.size(); ++i) {
+            const auto& hit = frame->hits[i];
+            const auto* owner = hit.truthId ? owners.at(*hit.truthId) : nullptr;
+            row("hit", i, hit.id, owner ? std::to_string(owner->id) : "",
+                owner ? std::to_string(owner->sourceIndex) : "",
+                owner ? std::to_string(owner->originalEventId) : "",
+                hit.pid ? std::to_string(*hit.pid) : "", owner ? owner->associationKind : "unknown", "", "");
+        }
+    }
+
 
     // Logging
     std::shared_ptr<spdlog::logger> m_log;
@@ -217,6 +279,10 @@ public:
         m_hitFile.open(m_hitFileName);
         m_fittedTrackFile.open(m_fittedTrackFileName);
         m_trackStateFile.open(m_trackStateFileName);
+        m_inputMap.open(m_cfg_filePrefix + ".input_map.csv");
+        if (!m_inputMap) throw JException("Failed to open input provenance map");
+        fmt::print(m_inputMap, "run,evt,kind,object_index,wire_id,owner_wire_id,source_event_index,"
+            "source_event_id,pid,association_kind,time_offset_ns,time_reference_ns,input_index,input_file,frame_id\n");
 
         if (!m_seedFile.is_open()) {
             throw JException("Failed to open seed output file: %s", m_seedFileName.c_str());
@@ -246,22 +312,13 @@ public:
         auto& seeds = *m_in_trackSeeds();
         m_log->debug("Processing event {} with {} seeds", eventNumber, seeds.size());
 
-        for (auto trueSeed: seeds) {
-            auto mcTrack = trueSeed.getMcTrack();
-            if (!mcTrack.isAvailable()) {
-                auto message = fmt::format("!trueSeed.getMcTrack().isAvailable() ERROR in data composition");
-                throw JException(message);
-            }
-
-            // Write seed info
-            writeSeed(eventNumber, trueSeed);
-
-            // Write measurements/hits for this seed
-            auto measurements = trueSeed.getMeasurements();
-            for (size_t measIdx = 0; measIdx < measurements.size(); ++measIdx) {
-                writeMeasurement(eventNumber, trueSeed, measurements[measIdx], measIdx);
-            }
-        }
+        writeInputMap(event);
+        for (auto seed : seeds) writeSeed(eventNumber, seed);
+        // Frame-global rows: seed_id=-1. Relations carry all constituents when
+        // clustering replaces the present one-hit/one-measurement conversion.
+        for (auto measurement : *m_in_measurements())
+            for (auto hit : measurement.getHits())
+                writeMeasurement(eventNumber, measurement, hit);
 
         // Process fitted tracks (output)
         try {
@@ -295,11 +352,11 @@ public:
         fmt::print(m_seedFile, "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             eventIndex,                 // 0 - evt
             seed.getObjectID().index,   // 1 - seed_id
-            mcTrack.getMomentum(),      // 2 - mc_mom
-            mcTrack.getPhi(),           // 3 - mc_phi
-            mcTrack.getTheta(),         // 4 - mc_theta
-            mcTrack.getVertexZ(),       // 5 - mc_vtx_z
-            mcTrack.getHits().size(),   // 6 - mc_hits_count
+            mcTrack.isAvailable() ? mcTrack.getMomentum() : NAN, // 2 - mc_mom
+            mcTrack.isAvailable() ? mcTrack.getPhi() : NAN, // 3 - mc_phi
+            mcTrack.isAvailable() ? mcTrack.getTheta() : NAN, // 4 - mc_theta
+            mcTrack.isAvailable() ? mcTrack.getVertexZ() : NAN, // 5 - mc_vtx_z
+            mcTrack.isAvailable() ? static_cast<int>(mcTrack.hits_size()) : -1, // 6 - mc_hits_count
             params.getPdg(),            // 7 - pdg
             params.getPhi(),            // 8 - init_phi
             params.getTheta(),          // 9 - init_theta
@@ -320,7 +377,7 @@ public:
         );
 
         // First hit info
-        if (!mcTrack.getHits().empty()) {
+        if (mcTrack.isAvailable() && !mcTrack.getHits().empty()) {
             auto firstHit = mcTrack.getHits()[0];
             fmt::print(m_seedFile, ",{},{},{},{},{},{},{},{},{}",
                 firstHit.getObjectID().index,
@@ -334,22 +391,21 @@ public:
                 firstHit.getTruePosition().z
             );
         } else {
-            fmt::print(m_seedFile, ",,,,,,,,");
+            fmt::print(m_seedFile, ",,,,,,,,,");
         }
         fmt::print(m_seedFile, "\n");
     }
 
-    void writeMeasurement(uint64_t eventIndex, const TrackSeed& seed, const Measurement2D& measurement, size_t measIdx) {
+    void writeMeasurement(uint64_t eventIndex, const Measurement2D& measurement, const TrackerHit& trackerHit) {
         auto cov = measurement.getCovariance();
         auto loc = measurement.getLoc();
-        auto trackerHit = measurement.getHits().at(0);
         auto mcHit = trackerHit.getRawHit();
         auto hitPos = trackerHit.getPosition();
 
         fmt::print(m_hitFile, "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             eventIndex,                     // 0 - evt
-            seed.getObjectID().index,       // 1 - seed_id
-            measIdx,                        // 2 - meas_id
+            -1,                             // 1 - frame-global, no seed ownership
+            measurement.getObjectID().index, // 2 - global measurement object ID
             measurement.getTime(),          // 3 - meas_time
             measurement.getSurface(),       // 4 - meas_surface
             loc[0],                         // 5 - meas_loc0
@@ -517,6 +573,7 @@ public:
     }
 
     void Finish() override {
+        m_inputMap.close();
         if (m_seedFile.is_open()) {
             m_seedFile.close();
             m_log->info("Closed seed output file: {}", m_seedFileName);
