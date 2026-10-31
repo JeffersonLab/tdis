@@ -58,7 +58,7 @@ runner reports unused parameters as errors.
 
 - `KalmanFittingFactory:acts_level` - *INFO* - ACTS log level (VERBOSE|DEBUG|INFO|WARNING|ERROR|FATAL)
 - `KalmanFittingFactory:bz` - *-4.7* - Signed magnetic field along Z, in Tesla. The magnitude is 4.7 T; negative Bz matches EPC bending with positive-charge seeds. Override with `tdis -pKalmanFittingFactory:bz=VALUE input.txt`. The effective field is printed at startup.
-- `KalmanFittingFactory:chi2_cut` - *0* - Maximum pre-update 2D innovation χ². Zero disables finite-χ² rejection; a positive limit rejects the selected cylinder candidate before the update. Invalid innovations are always rejected. `25` is a tested opt-in setting, not a calibrated probability cut.
+- `KalmanFittingFactory:chi2_cut` - *25* - Maximum pre-update 2D innovation χ². A selected cylinder candidate is rejected before the update if χ² exceeds 25 by default. Override with runner `--chi2-cut VALUE` or `tdis -pKalmanFittingFactory:chi2_cut=VALUE input.txt`; zero disables finite-χ² rejection. Invalid innovations are always rejected. This is a tested robustness setting, not a calibrated probability cut.
 - `KalmanFittingFactory:diagnostic_event` - *-1* - Event ID for layer innovation/covariance traces and versioned `KF_POINT` predicted/filtered/smoothed XYZ and parameter records; `-2` traces all events, `-1` disables traces.
 - `KalmanFitterGenerator:InputTags` - *TruthTrackSeeds* - Input collection names
 - `KalmanFitterGenerator:loglevel` - *info* - Component log level
@@ -78,7 +78,7 @@ S = predicted local covariance + measurement covariance
 ```
 
 The smallest finite χ² wins; exact ties keep input order. This is a greedy
-single-track choice, without branching. The optional `chi2_cut` rejects the best
+single-track choice, without branching. The configurable `chi2_cut` rejects the best
 candidate if its innovation χ² exceeds the limit; the prediction then continues
 without that measurement update. Rejected choices retain their original
 measurement relation and pre-update χ² in the trajectory outlier outputs.

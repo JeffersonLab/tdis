@@ -14,7 +14,7 @@ Schema 102 is the current TDIS output data-model version, defined in
 interpret `loc.a` as signed radial DCA.
 
 ```bash
-python3 tdis/python/plot_tracking_performance.py PATH/TO/reco.tdisedm.root -o output/REPORT
+python3 tdis/scripts/plot_tracking_performance.py PATH/TO/reco.tdisedm.root -o output/REPORT
 ```
 
 Replace `PATH/TO/reco.tdisedm.root` with your reconstruction output ROOT file.
@@ -24,16 +24,17 @@ Minimal Bash example (requires a built/installed TDIS), inside the same image:
 
 ```bash
 # Run reconstruction only; add --analyze to generate the performance report.
-bash tdis/python/run_tracking_performance.sh \
+bash tdis/scripts/run_tracking_performance.sh \
   EPC-4p7T-NoxyzHits-ChargeSharing/g4sbsout_EPCEvents_0.txt -n 100
 
-bash tdis/python/run_tracking_performance.sh \
+bash tdis/scripts/run_tracking_performance.sh \
   EPC-4p7T-NoxyzHits-ChargeSharing/g4sbsout_EPCEvents_0.txt -n 100 --analyze
 ```
 
 The Bash script defaults to 100 events, one thread, signed Bz = −4.7 T,
-RNG seed 42 and 10% seed momentum smearing. It reconstructs existing digitized
-events; the input simulation/digitization must already exist. Hit positions use
+RNG seed 42, 10% seed momentum smearing and a pre-update measurement χ² limit
+of 25. It reconstructs existing digitized events; the input simulation/digitization
+must already exist. Hit positions use
 finite truth XYZ when present, otherwise pad centres and drift z.
 Each invocation creates a new `tdis/tmp/performance-*` directory; use
 `-o NEW_DIRECTORY` to choose one. It writes ROOT/CSV output, `reconstruction.log`
@@ -41,19 +42,29 @@ with the command, and a small `run.json` with reconstruction settings. With
 `--analyze`, it also writes `analysis.log` and the `performance/` report.
 To analyze a reconstruction-only run later, use the plotting command above.
 
-The existing Python runner supports more configuration options and can launch
-Podman directly from the host. To run events and plot automatically with it:
+The χ² limit applies to each chosen cylinder measurement before its KF update:
+χ² = residualᵀ × inverse(predicted local covariance + measurement covariance) × residual.
+A candidate with χ² greater than the limit is marked as an outlier and skipped
+in the update. This is not a cut on the total track χ². Set `--chi2-cut VALUE`
+to override the default, or `--chi2-cut 0` to disable finite-χ² rejection:
 
 ```bash
-python3 tdis/python/run_tracking_performance.py \
+bash tdis/scripts/run_tracking_performance.sh \
   EPC-4p7T-NoxyzHits-ChargeSharing/g4sbsout_EPCEvents_0.txt \
-  --local -n 1000 --hit-position digitized
+  -n 100 --chi2-cut 25 --analyze
+
+# Comparison run with the gate disabled:
+bash tdis/scripts/run_tracking_performance.sh \
+  EPC-4p7T-NoxyzHits-ChargeSharing/g4sbsout_EPCEvents_0.txt \
+  -n 100 --chi2-cut 0
 ```
 
-The `.txt` path is the digitized event input file; replace it with another input
-file as needed. The runner creates the output ROOT file and analyzes it.
-Default event count is 100. The runner prints the output directory.
-Reports include efficiency, dp/p, theta, phi, signed DCAr, phi dependence, PDFs/PNGs and Markdown/CSV/JSON summaries.
+The runner records the effective limit in `run.json`, the reconstruction command
+and, with `--analyze`, the report. Values must be finite and nonnegative.
+Direct TDIS runs have the same default of 25; override with
+`tdis -pKalmanFittingFactory:chi2_cut=VALUE INPUT.txt`. Rebuild/install after
+changing the C++ default. Reports include efficiency, dp/p, theta, phi, signed
+DCAr, phi dependence, PDFs/PNGs and Markdown/CSV/JSON summaries.
 
 See [workflow details](../docs/tracking-performance.md) and [validation results](../docs/tracking-accuracy-study.md).
 
@@ -61,7 +72,7 @@ To plot a fitted single event, inside the same image:
 
 ```bash
 RUN=tdis/tmp/kf-hit-study-20261023/validated-primary-chi2-25
-python3 tdis/python/plot_event_display.py "$RUN/reco.tdisedm.root" \
+python3 tdis/scripts/plot_event_display.py "$RUN/reco.tdisedm.root" \
   --event 7 -o tdis/tmp/fitted-event-7
 ```
 
@@ -95,11 +106,11 @@ KF log is needed:
 
 ```bash
 INPUT=EPC-4p7T-NoxyzHits-ChargeSharing/g4sbsout_EPCEvents_0.txt
-python3 tdis/python/plot_kf_diagnostics.py "$INPUT" -o tdis/tmp/raw-event-0 --event 0
+python3 tdis/scripts/plot_kf_diagnostics.py "$INPUT" -o tdis/tmp/raw-event-0 --event 0
 # Advance to the next event with a new output directory:
-python3 tdis/python/plot_kf_diagnostics.py "$INPUT" -o tdis/tmp/raw-event-1 --event 1
+python3 tdis/scripts/plot_kf_diagnostics.py "$INPUT" -o tdis/tmp/raw-event-1 --event 1
 # Overlay an inclusive event-ID range on each plane:
-python3 tdis/python/plot_kf_diagnostics.py "$INPUT" -o tdis/tmp/raw-overlay-0-49 --event-range 0 49
+python3 tdis/scripts/plot_kf_diagnostics.py "$INPUT" -o tdis/tmp/raw-overlay-0-49 --event-range 0 49
 ```
 
 The default displays one event (the first raw record); `--event N` selects
@@ -126,7 +137,7 @@ event IDs, CSVs/logs and the run manifest. It can also overlay accepted/outlier
 markers or run the original candidate/residual checks without displays:
 
 ```bash
-python3 tdis/python/plot_kf_diagnostics.py RUN/reco --processed --first-events 0 -o RUN/kf-audit
+python3 tdis/scripts/plot_kf_diagnostics.py RUN/reco --processed --first-events 0 -o RUN/kf-audit
 ```
 
 The KF figure has rphi plots in row 1, z plots in row 2, and χ²/count plots

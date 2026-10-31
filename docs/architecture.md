@@ -151,7 +151,7 @@ drift time is not a third independent measurement of z.
 The fitter uses the gain-matrix updater and smoother, with the first accepted
 measurement reference strategy. An innovation outlier finder rejects the chosen
 candidate before its update when `chi2_cut > 0` and χ² exceeds that limit;
-the default zero leaves finite-χ² rejection disabled. Outlier χ² and original
+the default limit is 25, and zero disables finite-χ² rejection. Outlier χ² and original
 measurement links are retained. Extra reverse filtering is not enabled
 by the current zero momentum threshold. Energy loss and multiple scattering
 are disabled, and navigation resolves sensitive surfaces without material/passive

@@ -65,7 +65,7 @@ namespace tdis::tracking {
         Parameter<double> m_cfg_bz{this, "bz", -4.7, "Signed Bz [T]; -4.7 matches EPC bending with positive-charge seeds"};
         Parameter<int> m_cfg_diagnosticEvent{this, "diagnostic_event", -1,
             "Log per-layer innovations and KF states: event ID, -2 for all events, -1 disables"};
-        Parameter<double> m_cfg_chi2Cut{this, "chi2_cut", 0.,
+        Parameter<double> m_cfg_chi2Cut{this, "chi2_cut", 25.,
             "Maximum 2D pre-update innovation chi2; 0 disables the cut"};
         Parameter<std::string> m_acts_level{this, "acts_level", "INFO", "ACTS log level (VERBOSE|DEBUG|INFO|WARNING|ERROR|FATAL)"};
 

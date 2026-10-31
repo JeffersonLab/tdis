@@ -8,11 +8,11 @@ See [architecture](architecture.md) for the reconstruction chain and
 Enter `./go_tdis`, then run from `/worksim`:
 
 ```bash
-bash tdis/python/run_tracking_performance.sh \
+bash tdis/scripts/run_tracking_performance.sh \
   EPC-4p7T-NoxyzHits-ChargeSharing/g4sbsout_EPCEvents_0.txt -n 100
 
 # Add --analyze to run the performance study after reconstruction succeeds.
-bash tdis/python/run_tracking_performance.sh \
+bash tdis/scripts/run_tracking_performance.sh \
   EPC-4p7T-NoxyzHits-ChargeSharing/g4sbsout_EPCEvents_0.txt -n 100 --analyze
 ```
 
@@ -21,12 +21,16 @@ input, using the defaults below. It creates a unique `tdis/tmp/performance-*`
 directory, or accepts `-o NEW_DIRECTORY`. ROOT/CSV output, the command and console
 output in `reconstruction.log`, and basic settings in `run.json` are always saved.
 `--analyze` adds `analysis.log` and the `performance/` report. The Bash manifest
-contains the requested count, field and seed/fitter settings; use the Python
-runner below when you need hashes, Git/image identity or configuration options.
+contains the requested count, field and seed/fitter settings. The χ² gate
+defaults to 25; add `--chi2-cut VALUE` to override it or `--chi2-cut 0` to disable
+it. The analysis command uses `scripts/plot_tracking_performance.py`.
 
-## Configurable Python runner
+## Historical configurable Python runner
 
-Run this from the workspace containing `tdis/` on the host:
+The configurable Python runner described below is no longer shipped. These
+commands and its extra options are retained as historical study provenance;
+use the current Bash runner above for new runs. The plotting scripts now live
+under `scripts/`. The former host command was:
 
 ```bash
 python3 tdis/python/run_tracking_performance.py \
@@ -94,9 +98,10 @@ would instead encode exactly known momentum.
 `--diagnostic-event 99` logs per-layer measurement IDs, innovation/state χ²,
 measurement/outlier/hole flags and predicted/filtered/smoothed q/p for that event.
 Use `--diagnostic-event -2` for every event, including local prediction covariance
-and smoothed residuals. `--chi2-cut 25` enables a pre-update innovation gate;
-`--chi2-cut 0` disables it. The manifest and report record the limit.
-No χ² rejection is enabled by default. The legacy `ndf` field still counts measured
+and smoothed residuals. The pre-update innovation χ² gate defaults to 25;
+runner `--chi2-cut VALUE` overrides it and `--chi2-cut 0` disables it.
+Direct TDIS runs use `-pKalmanFittingFactory:chi2_cut=VALUE` with the same default.
+The manifest and report record the limit. The legacy `ndf` field still counts measured
 coordinates; do not interpret its ratio as conventional reduced χ².
 
 See the [iterative accuracy investigation](tracking-accuracy-study.md) for the
@@ -137,7 +142,7 @@ An exported fit counts toward fit efficiency. A finite perigee with nonzero q/p
 counts toward perigee efficiency and the residual distributions. Cylinder
 fallbacks count toward fit efficiency but are excluded from perigee residuals.
 No additional analysis hit-count, chi2, residual or charge-sign cut is applied.
-Reconstruction can use the optional `--chi2-cut`; seedless and failed fits still
+Reconstruction uses χ² limit 25 by default, configurable with `--chi2-cut`; seedless and failed fits still
 remain in the denominator. Each truth particle
 counts once; duplicate fits are reported and the first valid perigee in collection
 order is used. Matching follows the PODIO track → trajectory → seed → MC relations,
