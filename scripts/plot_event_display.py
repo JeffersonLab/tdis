@@ -7,6 +7,8 @@ metadata support and NumPy. No TDIS data-model dictionaries are required.
 Input: read-only schema-102 .tdisedm.root reconstruction output. --event is
 the processed JANA event ID, not necessarily the original raw-text label.
 The display currently supports one seed/track per event, including failed fits.
+Cluster measurements are shown at their exact centroids; their raw constituents
+and weights remain in display.json and all contributing pad outlines are marked.
 Sibling run.json supplies signed bz_T; use --bz TESLA if it is unavailable.
 Optional sibling reconstruction.log supplies KF_POINT diagnostics for JSON.
 Raw text and CSV files are not needed. See ../docs/schema.md for schema 102.
@@ -78,6 +80,8 @@ def read_event(path, event_number, bz_override=None):
             leaf = tree.GetLeaf(name)
             if not leaf:
                 raise ValueError(f'Missing ROOT leaf: {name}')
+            if leaf.GetTypeName() in ('vector<float>', 'vector<double>'):
+                return [float(value) for value in getattr(tree, name)]
             if leaf.GetTypeName() in ('Float_t', 'Double_t'):
                 return [float(leaf.GetValue(i)) for i in range(leaf.GetNdata())]
             integers = [int(leaf.GetValueLong64(i)) for i in range(leaf.GetNdata())]
@@ -151,16 +155,16 @@ def read_event(path, event_number, bz_override=None):
         hits = []
         surfaces = values('Measurements2D.surface')
         # Read all raw pulses only when no seed exists; they are not candidates.
-        records = [(None, None, i) for i in range(tree.GetLeaf('DigitizedMtpcMcHits_').GetNdata())]
+        records = [(None, None, i, []) for i in range(tree.GetLeaf('DigitizedMtpcMcHits_').GetNdata())]
         if seed_count:
             records = []
             for measurement in candidate_ids:
                 hit_ids = related('Measurements2D', 'hits', measurement, 'TrackerHits', True)
-                if len(hit_ids) != 1:
-                    raise ValueError('Current display expects one TrackerHit per measurement')
+                if not hit_ids:
+                    raise ValueError('Measurement has no raw-hit constituents')
                 raw = related('TrackerHits', 'rawHit', hit_ids[0], 'DigitizedMtpcMcHits')[0]
-                records.append((measurement, hit_ids[0], raw))
-        for measurement, hit, raw in records:
+                records.append((measurement, hit_ids[0], raw, hit_ids))
+        for measurement, hit, raw, hit_ids in records:
             plane, ring, pad = [values('DigitizedMtpcMcHits.' + key)[raw] for key in ('plane', 'ring', 'pad')]
             if not (0 <= plane < 10 and 0 <= ring < 21 and 0 <= pad < 122):
                 raise ValueError('Invalid raw-hit plane/ring/pad')
@@ -170,10 +174,32 @@ def read_event(path, event_number, bz_override=None):
             xyz = [values('TrackerHits.position.' + a)[hit] for a in 'xyz'] if hit is not None else raw_xyz
             status = ('used' if measurement in used else 'outlier' if measurement in outliers else
                       'candidate' if measurement is not None else 'unassigned')
-            hits.append(dict(measurement=measurement, hit=hit, raw_hit=raw, plane=plane, ring=ring, pad=pad,
+            record = dict(measurement=measurement, hit=hit, raw_hit=raw, plane=plane, ring=ring, pad=pad,
                              surface=surfaces[measurement] if measurement is not None else None,
                              xyz_mm=xyz, pad_xyz_mm=raw_xyz, status=status,
-                             tdc_ns=values('DigitizedMtpcMcHits.time')[raw]))
+                             tdc_ns=values('DigitizedMtpcMcHits.time')[raw])
+            if len(hit_ids) > 1:
+                # One displayed point per measurement, not one duplicated point per constituent.
+                radius = 50 + (ring + .5) * 100 / 21
+                phi = values('Measurements2D.loc.a')[measurement] / radius
+                record['xyz_mm'] = [radius * math.cos(phi), radius * math.sin(phi),
+                                    values('Measurements2D.loc.b')[measurement]]
+                record['tdc_ns'] = values('Measurements2D.time')[measurement]
+                begin = values('Measurements2D.weights_begin')[measurement]
+                end = values('Measurements2D.weights_end')[measurement]
+                weights = values('_Measurements2D_weights')[begin:end]
+                if len(weights) != len(hit_ids) or not math.isclose(sum(weights), 1, abs_tol=1e-6):
+                    raise ValueError('Invalid cluster constituent weights')
+                record['constituents'] = []
+                for constituent, weight in zip(hit_ids, weights):
+                    raw_id = related('TrackerHits', 'rawHit', constituent, 'DigitizedMtpcMcHits')[0]
+                    if (values('DigitizedMtpcMcHits.plane')[raw_id], values('DigitizedMtpcMcHits.ring')[raw_id]) != (plane, ring):
+                        raise ValueError('Cluster constituents cross a plane/ring boundary')
+                    record['constituents'].append(dict(hit=constituent, raw_hit=raw_id,
+                        pad=values('DigitizedMtpcMcHits.pad')[raw_id], weight=weight,
+                        tdc_ns=values('DigitizedMtpcMcHits.time')[raw_id],
+                        xyz_mm=[values('TrackerHits.position.' + axis)[constituent] for axis in 'xyz']))
+            hits.append(record)
         if any(not np.isfinite(h['xyz_mm'] + h['pad_xyz_mm'] + [h['tdc_ns']]).all() for h in hits):
             raise ValueError('Non-finite selected hit position or TDC')
         result = dict(display_schema_version=1, source=str(path), entry=matches[0], run=run[0], event=event_number,
@@ -326,7 +352,8 @@ def event_display(event, directory):
             if projection == 'xy':
                 outlines = draw_pad_pattern()
                 objects.extend(outlines)
-                for ring, cell in sorted({(h['ring'], h['pad']) for h in selected}):
+                for ring, cell in sorted({(h['ring'], c['pad']) for h in selected
+                                          for c in h.get('constituents', [h])}):
                     outlines[ring * 122 + cell].SetLineColor(ROOT.kGray + 1)
             else:
                 for i, z in enumerate(PLANE_Z_MM):
@@ -396,7 +423,10 @@ def event_display(event, directory):
         text.DrawLatex(.025, .962, f'Run {event["run"]}, JANA event {event["event"]}, seed {event["seed"]}: {page_name}')
         text.SetTextSize(.019)
         counts = event['counts']
-        text.DrawLatex(.025, .087, f'Candidates {counts["candidates"]} (used {counts["used"]}, outliers {counts["outliers"]}, unselected {counts["unselected"]}); page hits {len(selected)}')
+        page_count = f'page hits {len(selected)}'
+        if any('constituents' in h for h in selected):
+            page_count = f'page: {len(selected)} cluster centroids / {sum(len(h.get("constituents", [h])) for h in selected)} raw pulses'
+        text.DrawLatex(.025, .087, f'Candidates {counts["candidates"]} (used {counts["used"]}, outliers {counts["outliers"]}, unselected {counts["unselected"]}); {page_count}')
         text.DrawLatex(.025, .059, 'TDC-colored hits; green + used; red #times outlier (on top); solid black curve propagated fit; blue circle perigee; black #times origin')
         if fit:
             p = np.linalg.norm(fit['momentum_GeV'])

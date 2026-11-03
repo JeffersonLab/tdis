@@ -1,6 +1,6 @@
 #pragma once
 
-// Text input records use ns, m, GeV/c and degrees. No reconstruction dependency.
+// Raw records use ns, m, GeV/c and degrees. V2 measurements use rad, mm and mm².
 #include <cmath>
 #include <cstdint>
 #include <istream>
@@ -32,10 +32,20 @@ struct DigitizedReadoutTrack {
     std::string associationKind = "source_record";
 };
 
+struct ReadoutMeasurement {
+    int64_t id{};
+    int plane{}, ring{};
+    double phi{}, z{}, uu{}, uz{}, zz{}, time{}, adc{};
+    std::vector<int64_t> hitIds;
+    std::vector<double> weights;
+};
+
 struct MergedFrame {
     int64_t id{};
     std::vector<DigitizedReadoutTrack> tracks;
     std::vector<DigitizedReadoutHit> hits;
+    bool hasMeasurements = false; // Distinguishes explicit empty v2 data from raw v1.
+    std::vector<ReadoutMeasurement> measurements;
     std::string inputFile; // Set by the event source, for output provenance.
 };
 
@@ -91,6 +101,7 @@ class MergedFrameReader {
     std::istream& m_stream;
     size_t m_line = 0;
     int64_t m_previousFrame = -1;
+    int m_version = 1;
 
     std::vector<std::string> line(bool optional = false) {
         for (std::string text; std::getline(m_stream, text);) {
@@ -109,18 +120,24 @@ class MergedFrameReader {
     }
 public:
     explicit MergedFrameReader(std::istream& stream) : m_stream(stream) {
-        if (line() != std::vector<std::string>{"TDIS_MERGED", "1"})
+        const auto header = line();
+        if (header.size() != 2 || header[0] != "TDIS_MERGED" ||
+            (header[1] != "1" && header[1] != "2"))
             throw std::runtime_error("unsupported merged input version");
+        m_version = std::stoi(header[1]);
     }
     bool next(MergedFrame& frame) {
         frame = {};
         try {
             auto t = line(true);
             if (t.empty()) return false;
-            if (t.size() != 4 || t[0] != "Frame") throw std::runtime_error("expected Frame ID NTRUTH NHITS");
+            if (t.size() != (m_version == 1 ? 4 : 5) || t[0] != "Frame")
+                throw std::runtime_error("expected Frame ID NTRUTH NHITS [NMEASUREMENTS]");
             frame.id = nonnegative(t[1]);
             if (frame.id <= m_previousFrame) throw std::runtime_error("frame IDs must increase");
             const auto nTracks = nonnegative(t[2]), nHits = nonnegative(t[3]);
+            frame.hasMeasurements = m_version == 2;
+            const auto nMeasurements = frame.hasMeasurements ? nonnegative(t[4]) : 0;
             std::map<int64_t, size_t> owners;
             for (int64_t i = 0; i < nTracks; ++i) {
                 t = line();
@@ -157,6 +174,45 @@ public:
                     throw std::runtime_error("sentinel in preprocessed frame");
                 frame.hits.push_back(hit);
             }
+            // Explicit measurements keep the raw input/truth intact and name every constituent.
+            std::map<int64_t, const DigitizedReadoutHit*> rawById;
+            for (const auto& hit : frame.hits) rawById.emplace(hit.id, &hit);
+            std::set<int64_t> measurementIds, assignedHits;
+            for (int64_t i = 0; i < nMeasurements; ++i) {
+                t = line();
+                if (t.size() < 12 || t[0] != "Measurement")
+                    throw std::runtime_error("expected Measurement ID PLANE RING PHI Z UU UZ ZZ TIME ADC N [HIT WEIGHT]...");
+                ReadoutMeasurement measurement;
+                measurement.id = nonnegative(t[1]);
+                const auto plane = readInteger(t[2]), ring = readInteger(t[3]);
+                if (plane < 0 || plane >= 10 || ring < 0 || ring >= 21 ||
+                    !measurementIds.insert(measurement.id).second)
+                    throw std::runtime_error("invalid measurement channel or duplicate ID");
+                measurement.plane = static_cast<int>(plane); measurement.ring = static_cast<int>(ring);
+                measurement.phi = readNumber(t[4]); measurement.z = readNumber(t[5]);
+                measurement.uu = readNumber(t[6]); measurement.uz = readNumber(t[7]); measurement.zz = readNumber(t[8]);
+                measurement.time = readNumber(t[9]); measurement.adc = readNumber(t[10]);
+                const auto n = nonnegative(t[11]);
+                if (n == 0 || n > nHits || t.size() != 12 + 2 * static_cast<size_t>(n) ||
+                    std::abs(measurement.phi) > std::acos(-1.) + 1e-12 || measurement.adc < 0 ||
+                    measurement.uu <= 0 || measurement.zz <= 0 ||
+                    measurement.uu * measurement.zz <= measurement.uz * measurement.uz)
+                    throw std::runtime_error("invalid measurement values/covariance/constituent count");
+                double sum = 0;
+                for (int64_t j = 0; j < n; ++j) {
+                    const auto id = nonnegative(t[12 + 2 * j]);
+                    const auto weight = readNumber(t[13 + 2 * j]);
+                    const auto found = rawById.find(id);
+                    if (found == rawById.end() || !assignedHits.insert(id).second || weight < 0 ||
+                        found->second->plane != plane || found->second->ring != ring)
+                        throw std::runtime_error("invalid, reused or cross-row measurement constituent");
+                    measurement.hitIds.push_back(id); measurement.weights.push_back(weight); sum += weight;
+                }
+                if (std::abs(sum - 1.) > 1e-6) throw std::runtime_error("measurement weights must sum to one");
+                frame.measurements.push_back(std::move(measurement));
+            }
+            if (frame.hasMeasurements && assignedHits.size() != frame.hits.size())
+                throw std::runtime_error("explicit measurements must partition every raw hit");
             if (line() != std::vector<std::string>{"EndFrame"}) throw std::runtime_error("expected EndFrame");
             for (size_t i = 0; i < associated.size(); ++i)
                 if (associated[i] != frame.tracks[i].associatedHits) throw std::runtime_error("association count mismatch");

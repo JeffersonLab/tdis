@@ -39,7 +39,7 @@ void checkParser() {
         require(hit.ring == 0 && hit.plane == 4 && hit.time == 100, "legacy layout regression");
     }
     for (const auto& text : {
-        "TDIS_MERGED 2\n", "TDIS_MERGED 1\nFrame -1 0 0\nEndFrame\n",
+        "TDIS_MERGED 3\n", "TDIS_MERGED 1\nFrame -1 0 0\nEndFrame\n",
         "TDIS_MERGED 1\nFrame 0 0 1\nHit 0 9 NA 0 1 nan nan nan 0 0 0 0\nEndFrame\n",
         "TDIS_MERGED 1\nFrame 0 0 1\nHit 0 NA NA 0 1 nan nan nan 21 0 0 0\nEndFrame\n",
         "TDIS_MERGED 1\nFrame 0 0 0\n", "TDIS_MERGED 1\nFrame 0 0junk 0\nEndFrame\n",
@@ -48,6 +48,24 @@ void checkParser() {
         try { std::istringstream malformed(text); MergedFrameReader bad(malformed); bad.next(frame); }
         catch (const std::exception&) { rejected = true; }
         require(rejected, "invalid frame input accepted");
+    }
+    const std::string v2 = "TDIS_MERGED 2\nFrame 0 0 2 1\n"
+        "Hit 4 NA NA 0 1 nan nan nan 0 0 4 .04\n"
+        "Hit 5 NA NA 10 3 nan nan nan 0 1 4 .04\n"
+        "Measurement 8 4 0 .02 -9.935 1 .1 2 7.5 4 2 4 .25 5 .75\nEndFrame\n";
+    std::istringstream clusters(v2); MergedFrameReader clusteredReader(clusters); MergedFrame frame2;
+    require(clusteredReader.next(frame2) && frame2.hasMeasurements && frame2.measurements.size() == 1 &&
+            frame2.hits.size() == 2 && frame2.measurements[0].uz == .1 &&
+            frame2.measurements[0].weights[1] == .75, "exact cluster input lost values or raw hits");
+    for (const auto& replacement : std::vector<std::pair<std::string, std::string>>{
+             {"1 .1 2", "1 2 2"}, {"4 .25 5 .75", "4 .25 5 .65"},
+             {"4 .25 5 .75", "4 .25 4 .75"}, {"4 .25 5 .75", "4 .25 9 .75"},
+             {"8 4 0 .02", "8 5 0 .02"}, {"2 4 .25 5 .75", "1 4 1"}}) {
+        auto malformed = v2; malformed.replace(malformed.find(replacement.first), replacement.first.size(), replacement.second);
+        bool rejected = false;
+        try { std::istringstream stream(malformed); MergedFrameReader reader(stream); reader.next(frame2); }
+        catch (const std::exception&) { rejected = true; }
+        require(rejected, "invalid cluster measurement accepted");
     }
 }
 
@@ -83,6 +101,33 @@ struct CheckFrame : JEventProcessor {
         const auto& measurements = *event.GetCollection<Measurement2D>("Measurements2D");
         const auto& seeds = *event.GetCollection<TrackSeed>("TruthTrackSeeds");
         const auto& tracks = *event.GetCollection<Track>("FittedTracks");
+        const auto* frame = event.GetFactory<MergedFrame>() ? event.GetSingle<MergedFrame>() : nullptr;
+        if (frame && frame->hasMeasurements) {
+            require(measurements.size() == frame->measurements.size(), "cluster measurement count changed");
+            require(event.GetCollection<TrackerHit>("TrackerHits")->size() == raw.size(), "cluster raw constituents lost");
+            for (size_t i = 0; i < measurements.size(); ++i) {
+                const auto& expected = frame->measurements[i]; const auto actual = measurements[i];
+                require(std::abs(actual.getLoc().a - getRingCenterRadius(expected.ring) * expected.phi) < 1e-5 &&
+                        std::abs(actual.getLoc().b - expected.z) < 1e-5 &&
+                        std::abs(actual.getCovariance().xy - expected.uz) < 1e-6,
+                        "cluster centroid/cross-covariance was rounded or replaced");
+                require(actual.hits_size() == expected.hitIds.size(), "cluster constituent count changed");
+                for (size_t j = 0; j < expected.hitIds.size(); ++j) {
+                    auto rawIndex = actual.getHits()[j].getRawHit().getObjectID().index;
+                    require(frame->hits.at(rawIndex).id == expected.hitIds[j] &&
+                            std::abs(actual.getWeights()[j] - expected.weights[j]) < 1e-6,
+                            "cluster raw-hit identity or weight changed");
+                }
+            }
+            const auto pool = KalmanFittingFactory::buildFrameMeasurements(measurements);
+            require(pool.acts->size() == measurements.size(), "cluster ACTS pool changed");
+            if (!raw.empty()) {
+                require(raw.size() == 6 && truth.size() == 2 && truth[0].hits_size() == 5 && truth[1].hits_size() == 1 &&
+                        measurements.size() == 4 && seeds.size() == 2 && tracks.size() == 2,
+                        "exact cluster fitting/truth-free seed regression");
+            } else require(truth.empty() && seeds.empty() && tracks.empty(), "empty explicit frame changed");
+            return;
+        }
         require(raw.size() == measurements.size(), "valid frame hits were dropped/duplicated");
         auto pool = KalmanFittingFactory::buildFrameMeasurements(measurements);
         require(pool.acts->size() == raw.size(), "frame pool is incomplete");
@@ -91,7 +136,6 @@ struct CheckFrame : JEventProcessor {
             require(measurements[i].getHits()[0].getRawHit().getObjectID() == raw[i].getObjectID(),
                     "raw/measurement relation changed");
         }
-        const auto* frame = event.GetFactory<MergedFrame>() ? event.GetSingle<MergedFrame>() : nullptr;
         if (!frame) {
             require(raw.size() == 1 && truth.size() == 1 && seeds.empty(), "legacy input regression");
             return;
@@ -145,15 +189,18 @@ int main(int argc, char** argv) {
         std::ifstream input(argv[2]);
         MergedFrameReader reader(input);
         MergedFrame frame;
-        size_t frames = 0, truth = 0, hits = 0;
+        size_t frames = 0, truth = 0, hits = 0, measurements = 0, links = 0;
         long double times = 0, drifts = 0;
         while (reader.next(frame)) {
             ++frames; truth += frame.tracks.size(); hits += frame.hits.size();
+            measurements += frame.measurements.size();
+            for (const auto& measurement : frame.measurements) links += measurement.hitIds.size();
             for (auto hit : frame.hits) { times += hit.time; drifts += hit.zToGem; }
         }
         std::cout << std::setprecision(17) << "{\"frames\":" << frames << ",\"truth\":" << truth
                   << ",\"hits\":" << hits << ",\"time_sum_ns\":" << times
-                  << ",\"drift_sum_m\":" << drifts << "}\n";
+                  << ",\"drift_sum_m\":" << drifts << ",\"measurements\":" << measurements
+                  << ",\"constituent_links\":" << links << "}\n";
         return 0;
     }
     checkParser();
@@ -260,8 +307,23 @@ int main(int argc, char** argv) {
     old << "Event 100\n1 90 0 0\n100 1 0 0 4 0.049935 2212\n"
            "Event 101\n1 90 0 0\n100 1 nan nan nan 1 0 4 0.049935 11\n";
     old.close(); app.Add(legacy.string());
+    const auto exact = dir / "clusters.txt";
+    std::ofstream clusteredInput(exact);
+    clusteredInput << "TDIS_MERGED 2\nFrame 20 2 6 4\nTruthTrack 2 0 700 source_record 5 0 0\n1 90 0 0\n"
+                      "TruthTrack 3 1 701 source_record 1 0 0\n.5 90 0 0\n";
+    for (int i = 0; i < 6; ++i)
+        clusteredInput << "Hit " << i + 100 << ' ' << (i == 1 ? 3 : 2) << " 2212 100 1 .01 .02 .03 " << (i < 4 ? i / 2 : i - 2)
+                       << " 1 4 .049935\n";
+    for (int i = 0; i < 4; ++i) {
+        clusteredInput << "Measurement " << i << " 4 " << i << ' ' << .035 + i * .005
+                       << " 0 .4 .03 .2 100 2 " << (i < 2 ? 2 : 1);
+        if (i < 2) clusteredInput << ' ' << 100 + 2 * i << " .25 " << 101 + 2 * i << " .75\n";
+        else clusteredInput << ' ' << i + 102 << " 1\n";
+    }
+    clusteredInput << "EndFrame\nFrame 21 0 0 0\nEndFrame\n"; clusteredInput.close();
+    app.Add(exact.string());
     app.Initialize(); app.Run();
-    require(checks->frames == 12, "frame boundaries lost");
+    require(checks->frames == 14, "frame boundaries lost");
     std::ifstream seeds(dir / "reco.seeds.csv");
     std::string csv((std::istreambuf_iterator<char>(seeds)), {});
     require(csv.find("nan") != std::string::npos, "truth-free CSV seed was not written");

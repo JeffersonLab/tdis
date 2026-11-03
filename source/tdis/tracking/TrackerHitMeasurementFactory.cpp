@@ -1,7 +1,9 @@
 #include "TrackerHitMeasurementFactory.h"
 #include <cmath>
 #include <stdexcept>
+#include <map>
 #include "geometry/TdisGeometryHelper.hpp"
+#include "io/MergedFrameReader.h"
 #include "podio_model/DigitizedMtpcMcHitCollection.h"
 #include "podio_model/TrackerHitCollection.h"
 #include "podio_model/Measurement2DCollection.h"
@@ -33,6 +35,38 @@ void TrackerHitMeasurementFactory::Execute(int32_t, uint64_t event) {
     for (auto raw : *m_in_rawHits()) createHitAndMeasurement(raw, event, planes);
 }
 
+void TrackerHitMeasurementFactory::Process(const std::shared_ptr<const JEvent>& event) {
+    const auto* frame = event->GetFactory<io::MergedFrame>() ? event->GetSingle<io::MergedFrame>() : nullptr;
+    if (!frame || !frame->hasMeasurements) {
+        Execute(event->GetRunNumber(), event->GetEventNumber());
+        return;
+    }
+    // Original raw objects/truth remain intact; every constituent gets its own TrackerHit.
+    const auto& raw = *m_in_rawHits();
+    if (raw.size() != frame->hits.size()) throw std::runtime_error("Frame/raw-hit insertion mismatch");
+    std::map<int64_t, TrackerHit> trackerById;
+    const auto planes = getPlanePositions();
+    for (size_t i = 0; i < raw.size(); ++i) {
+        auto [hit, unused] = createHitAndMeasurement(raw[i], event->GetEventNumber(), planes, false);
+        if (!hit) throw std::runtime_error("Invalid raw constituent in explicit cluster input");
+        trackerById.emplace(frame->hits[i].id, *hit);
+    }
+    // Local cylinder coordinates are [R*phi,z] in mm; covariance is [u,z,time].
+    for (const auto& cluster : frame->measurements) {
+        auto measurement = m_out_measurements()->create();
+        const auto& surface = m_service_geometry().GetDetectorCylinder(cluster.ring)->surface();
+        measurement.setSurface(surface.geometryId().value());
+        measurement.setLoc({static_cast<float>(getRingCenterRadius(cluster.ring) * cluster.phi),
+                            static_cast<float>(cluster.z)});
+        measurement.setTime(cluster.time);
+        measurement.setCovariance({cluster.uu, cluster.zz, 100., cluster.uz, 0., 0.});
+        for (size_t i = 0; i < cluster.hitIds.size(); ++i) {
+            measurement.addToHits(trackerById.at(cluster.hitIds[i]));
+            measurement.addToWeights(cluster.weights[i]);
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // createHitAndMeasurement
 // ---------------------------------------------------------------------------
@@ -40,7 +74,7 @@ std::pair<std::optional<tdis::TrackerHit>, std::optional<tdis::Measurement2D>>
 TrackerHitMeasurementFactory::createHitAndMeasurement(
     const tdis::DigitizedMtpcMcHit& mcHit,
     uint64_t                        event_index,
-    const std::vector<double>&      plane_positions)
+    const std::vector<double>&      plane_positions, bool asMeasurement)
 {
     namespace ActsUnits = Acts::UnitConstants;
 
@@ -64,7 +98,7 @@ TrackerHitMeasurementFactory::createHitAndMeasurement(
     // -----------------------------------------------------------------------
     // Use true position only when configured AND the true coords are finite
     const auto truePosition = mcHit.getTruePosition();
-    const bool shouldUseTruePos =
+    const bool shouldUseTruePos = asMeasurement &&
         m_cfg_useTrueHitPos() && std::isfinite(truePosition.x) &&
         std::isfinite(truePosition.y) && std::isfinite(truePosition.z);
 
@@ -120,6 +154,7 @@ TrackerHitMeasurementFactory::createHitAndMeasurement(
 
     Acts::Vector2 loc = Acts::Vector2::Zero();
     try {
+        if (asMeasurement) {
         Acts::Vector2 pos = surfaceRef
             .globalToLocal(
                 Acts::GeometryContext(),
@@ -130,6 +165,7 @@ TrackerHitMeasurementFactory::createHitAndMeasurement(
 
         loc[Acts::eBoundLoc0] = pos[0];
         loc[Acts::eBoundLoc1] = pos[1];
+        }
 
     } catch (const std::exception& ex) {
         m_log->warn(
@@ -150,6 +186,7 @@ TrackerHitMeasurementFactory::createHitAndMeasurement(
     hit.setEdepError(0.0F);
     hit.setRawHit(mcHit);
 
+    if (!asMeasurement) return {hit, std::nullopt};
     auto meas2D = m_out_measurements()->create();
     meas2D.setSurface(geometryId);
     meas2D.setLoc({static_cast<float>(loc[0]), static_cast<float>(loc[1])});

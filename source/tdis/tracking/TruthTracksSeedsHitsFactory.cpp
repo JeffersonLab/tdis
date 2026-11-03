@@ -239,6 +239,8 @@ void TruthTracksSeedsHitsFactory::Execute(int32_t /*run_nr*/, uint64_t event_ind
 
         // Skip if too few valid hits survived the digitisation / geometry checks
         if (static_cast<int>(trackHits.size()) < m_cfg_minHitsForSeed()) {
+            // Keep later seed draws tied to raw-source eligibility, not cluster multiplicity.
+            generateNormal(1.0, m_cfg_momentumSmear());
             m_log->debug(
                 "Event #{}: skipping track — only {}/{} hits survived processing",
                 event_index, trackHits.size(), mc_track.hits_size());

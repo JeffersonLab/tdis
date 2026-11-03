@@ -9,8 +9,8 @@
 #include "podio_model/TrackerHit.h"
 
 namespace tdis::tracking {
-// Current conversion is one raw hit -> one measurement. Clustering belongs here;
-// retain all constituent TrackerHits/raw-hit relations when that changes.
+// Raw input: one measurement per hit. V2 input: exact supplied cluster measurements.
+// Both paths retain all constituent TrackerHits/raw-hit relations.
 struct TrackerHitMeasurementFactory : public JOmniFactory<TrackerHitMeasurementFactory> {
     PodioInput<tdis::DigitizedMtpcMcHit> m_in_rawHits{this, {"DigitizedMtpcMcHits"}};
     PodioOutput<tdis::TrackerHit> m_out_trackerHits{this, "TrackerHits"};
@@ -33,10 +33,11 @@ struct TrackerHitMeasurementFactory : public JOmniFactory<TrackerHitMeasurementF
 
     std::shared_ptr<spdlog::logger> m_log;
     void Configure();
+    void Process(const std::shared_ptr<const JEvent>& event) override;
     void Execute(int32_t run_number, uint64_t event_number);
 private:
     std::pair<std::optional<tdis::TrackerHit>, std::optional<tdis::Measurement2D>>
     createHitAndMeasurement(const tdis::DigitizedMtpcMcHit& hit, uint64_t event,
-                            const std::vector<double>& plane_positions);
+                            const std::vector<double>& plane_positions, bool asMeasurement = true);
 };
 } // namespace tdis::tracking

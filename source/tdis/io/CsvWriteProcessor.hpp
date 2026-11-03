@@ -114,6 +114,8 @@ private:
                 owner ? std::to_string(owner->originalEventId) : "",
                 hit.pid ? std::to_string(*hit.pid) : "", owner ? owner->associationKind : "unknown", "", "");
         }
+        for (size_t i = 0; i < frame->measurements.size(); ++i)
+            row("measurement", i, frame->measurements[i].id, "", "", "", "", "raw_constituents", "", "");
     }
 
 
